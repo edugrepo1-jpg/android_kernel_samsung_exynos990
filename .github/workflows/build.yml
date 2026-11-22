@@ -1,6 +1,15 @@
 name: Build COS17 r8s V3 kernel
 on:
   workflow_dispatch:
+    inputs:
+      credential_debug:
+        description: Build temporary r8s credential and RCU diagnostics
+        type: boolean
+        default: false
+      diagnostic_sha256:
+        description: SHA256 of the pinned diagnostic input bundle
+        type: string
+        default: ''
   push:
     branches: [cos17-r8s-v3-close-range-20261110]
     paths: ["cos17/**", ".github/workflows/build.yml"]
@@ -29,7 +38,16 @@ jobs:
         with:
           swap-size-gb: 8
       - name: Build r8s only
+        if: ${{ !inputs.credential_debug }}
         run: bash cos17/build.sh
+      - name: Build r8s credential diagnostics
+        if: ${{ inputs.credential_debug }}
+        env:
+          R8S_DIAGNOSTIC_PROFILE_1: ${{ secrets.R8S_DIAGNOSTIC_PROFILE_1 }}
+          R8S_DIAGNOSTIC_PROFILE_2: ${{ secrets.R8S_DIAGNOSTIC_PROFILE_2 }}
+          R8S_DIAGNOSTIC_PROFILE_3: ${{ secrets.R8S_DIAGNOSTIC_PROFILE_3 }}
+          R8S_DIAGNOSTIC_SHA256: ${{ inputs.diagnostic_sha256 }}
+        run: bash cos17/build-credential-debug.sh
       - name: Keep build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -42,7 +60,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cos17-r8s-v3-close-range-${{ github.sha }}
-          path: out/cos17-artifacts/
+          path: ${{ inputs.credential_debug && 'out/credential-debug/' || 'out/cos17-artifacts/' }}
           if-no-files-found: error
           compression-level: 1
           retention-days: 5
