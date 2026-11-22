@@ -41,63 +41,135 @@ def unpack(destination, encoded, expected):
     return profile
 
 
+BPF_TRACKER = r"""
+/* Diagnostic checkout only: retain ownership without serial-console traffic. */
+#define R8S_BPF_SLOTS 4096
+struct r8s_bpf_lifetime {
+	struct bpf_prog_array *array;
+	void *allocation, *first_free, *owner;
+	unsigned long generation;
+	unsigned int type;
+	bool queued;
+};
+static struct r8s_bpf_lifetime r8s_bpf_slots[R8S_BPF_SLOTS];
+static DEFINE_RAW_SPINLOCK(r8s_bpf_lock);
+static unsigned long r8s_bpf_generation, r8s_bpf_evictions;
+static bool r8s_bpf_reported;
+
+void r8s_bpf_array_event(struct bpf_prog_array *, unsigned int,
+			 void *, unsigned int, void *);
+
+void r8s_bpf_array_event(struct bpf_prog_array *array, unsigned int event,
+			 void *owner, unsigned int type, void *caller)
+{
+	struct r8s_bpf_lifetime *slot, report = {};
+	unsigned long flags, evictions = 0;
+	unsigned int first, index, probe;
+	bool duplicate = false;
+
+	if (!array || array == &empty_prog_array.hdr)
+		return;
+	first = ((unsigned long)array >> 6) & (R8S_BPF_SLOTS - 1);
+	raw_spin_lock_irqsave(&r8s_bpf_lock, flags);
+	index = first;
+	for (probe = 0; probe < 8; probe++) {
+		index = (first + probe) & (R8S_BPF_SLOTS - 1);
+		if (!r8s_bpf_slots[index].array ||
+		    r8s_bpf_slots[index].array == array)
+			break;
+	}
+	if (probe == 8) {
+		index = first;
+		r8s_bpf_evictions++;
+	}
+	slot = &r8s_bpf_slots[index];
+	if (slot->array != array || event == 0) {
+		*slot = (struct r8s_bpf_lifetime) {
+			.array = array, .generation = ++r8s_bpf_generation,
+		};
+	}
+	if (event == 0) {
+		slot->allocation = caller;
+	} else if (event == 1) {
+		if (slot->queued && !r8s_bpf_reported) {
+			report = *slot;
+			evictions = r8s_bpf_evictions;
+			r8s_bpf_reported = true;
+			duplicate = true;
+		} else if (!slot->queued) {
+			slot->first_free = caller;
+		}
+		slot->queued = true;
+	} else {
+		slot->owner = owner;
+		slot->type = type;
+	}
+	raw_spin_unlock_irqrestore(&r8s_bpf_lock, flags);
+	if (duplicate) {
+		pr_err("r8s-bpf-lifetime duplicate array=%px generation=%lu allocation=%pS first_free=%pS second_free=%pS owner=%px type=%u evictions=%lu\n",
+			array, report.generation, report.allocation,
+			report.first_free, caller, report.owner, report.type,
+			evictions);
+		dump_stack();
+	}
+}
+"""
+
+
 def instrument_bpf_lifetime(source):
-    """Trace the allocation/replacement/free chain in the diagnostic checkout."""
+    """Record owners silently; report a repeated free without suppressing it."""
     core = source / 'kernel/bpf/core.c'
     cgroup = source / 'kernel/bpf/cgroup.c'
     original_core, original_cgroup = core.read_text(), cgroup.read_text()
-    allocation = '''\tif (prog_cnt)
-\t\treturn kzalloc(sizeof(struct bpf_prog_array) +
-\t\t\t       sizeof(struct bpf_prog_array_item) *
-\t\t\t       (prog_cnt + 1),
-\t\t\t       flags);
+    allocation = '''	if (prog_cnt)
+		return kzalloc(sizeof(struct bpf_prog_array) +
+			       sizeof(struct bpf_prog_array_item) *
+			       (prog_cnt + 1),
+			       flags);
 '''
-    traced_allocation = '''\tif (prog_cnt) {
-\t\tstatic atomic_t sequence = ATOMIC_INIT(0);
-\t\tstruct bpf_prog_array *array;
+    traced_allocation = '''	if (prog_cnt) {
+		struct bpf_prog_array *array;
 
-\t\tarray = kzalloc(sizeof(struct bpf_prog_array) +
-\t\t\t\tsizeof(struct bpf_prog_array_item) *
-\t\t\t\t(prog_cnt + 1), flags);
-\t\tif (atomic_inc_return(&sequence) <= 1024)
-\t\t\tpr_info("r8s-bpf-lifetime alloc array=%px count=%u caller=%pS\\n",
-\t\t\t\tarray, prog_cnt, (void *)_RET_IP_);
-\t\treturn array;
-\t}
+		array = kzalloc(sizeof(struct bpf_prog_array) +
+				sizeof(struct bpf_prog_array_item) *
+				(prog_cnt + 1), flags);
+		r8s_bpf_array_event(array, 0, NULL, 0, (void *)_RET_IP_);
+		return array;
+	}
 '''
-    release = '''\tif (!progs || progs == &empty_prog_array.hdr)
-\t\treturn;
-\tkfree_rcu(progs, rcu);
+    release = '''	if (!progs || progs == &empty_prog_array.hdr)
+		return;
+	kfree_rcu(progs, rcu);
 '''
-    traced_release = '''\tstatic atomic_t sequence = ATOMIC_INIT(0);
+    traced_release = '''	if (!progs || progs == &empty_prog_array.hdr)
+		return;
+	r8s_bpf_array_event(progs, 1, NULL, 0, (void *)_RET_IP_);
+	kfree_rcu(progs, rcu);
+'''
+    activation = '''	old_array = rcu_replace_pointer(cgrp->bpf.effective[type], old_array,
+					lockdep_is_held(&cgroup_mutex));
+'''
+    traced_activation = '''	struct bpf_prog_array *new_array = old_array;
 
-\tif (!progs || progs == &empty_prog_array.hdr)
-\t\treturn;
-\tif (atomic_inc_return(&sequence) <= 1024)
-\t\tpr_info("r8s-bpf-lifetime free array=%px next=%px callback=%px caller=%pS\\n",
-\t\t\tprogs, progs->rcu.next, progs->rcu.func, (void *)_RET_IP_);
-\tkfree_rcu(progs, rcu);
+	old_array = rcu_replace_pointer(cgrp->bpf.effective[type], old_array,
+					lockdep_is_held(&cgroup_mutex));
+	r8s_bpf_array_event(new_array, 2, cgrp, type, (void *)_RET_IP_);
 '''
-    activation = '''\told_array = rcu_replace_pointer(cgrp->bpf.effective[type], old_array,
-\t\t\t\t\tlockdep_is_held(&cgroup_mutex));
-'''
-    traced_activation = '''\tstatic atomic_t sequence = ATOMIC_INIT(0);
-\tstruct bpf_prog_array *new_array = old_array;
-
-\told_array = rcu_replace_pointer(cgrp->bpf.effective[type], old_array,
-\t\t\t\t\tlockdep_is_held(&cgroup_mutex));
-\tif (atomic_inc_return(&sequence) <= 1024)
-\t\tpr_info("r8s-bpf-lifetime replace cgroup=%px type=%u old=%px new=%px\\n",
-\t\t\tcgrp, type, old_array, new_array);
-'''
+    declaration = 'struct bpf_prog_array *bpf_prog_array_alloc(u32 prog_cnt, gfp_t flags)\n'
+    include = '#include "../cgroup/cgroup-internal.h"\n'
+    prototype = '\nextern void r8s_bpf_array_event(struct bpf_prog_array *, unsigned int,\n\t\t\t\tvoid *, unsigned int, void *);\n'
     changes = ((original_core, allocation, traced_allocation),
                (original_core, release, traced_release),
-               (original_cgroup, activation, traced_activation))
-    if any(text.count(old) != 1 for text, old, new in changes):
+               (original_cgroup, activation, traced_activation),
+               (original_core, declaration, BPF_TRACKER + '\n' + declaration),
+               (original_cgroup, include, include + prototype))
+    if any(text.count(old) != 1 for text, old, new in changes) or 'r8s_bpf_array_event' in original_core:
         raise ValueError('Unexpected BPF array lifetime implementation')
     core.write_text(original_core.replace(allocation, traced_allocation)
-                    .replace(release, traced_release), newline='\n')
-    cgroup.write_text(original_cgroup.replace(activation, traced_activation), newline='\n')
+                    .replace(release, traced_release)
+                    .replace(declaration, BPF_TRACKER + '\n' + declaration), newline='\n')
+    cgroup.write_text(original_cgroup.replace(activation, traced_activation)
+                      .replace(include, include + prototype), newline='\n')
 
 
 def instrument(source, fragment):
