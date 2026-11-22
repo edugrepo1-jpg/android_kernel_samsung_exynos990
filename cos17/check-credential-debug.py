@@ -7,6 +7,7 @@ REQUIRED = {
     'DEBUG_KERNEL': 'y', 'DEBUG_CREDENTIALS': 'y', 'DEBUG_OBJECTS': 'y',
     'DEBUG_OBJECTS_RCU_HEAD': 'y', 'DEBUG_OBJECTS_FREE': 'y',
     'DEBUG_OBJECTS_ENABLE_DEFAULT': '1', 'DEBUG_OBJECTS_SELFTEST': 'n',
+    'SEC_DEBUG_OBJECTS_FREE': 'n', 'SEC_DEBUG_OBJECTS_FIXUP': 'n',
 }
 # Kconfig selects these only when enabling debug objects / credentials.
 DERIVED = {'DEBUG_NOTIFIERS', 'DEBUG_OBJECTS_TIMERS', 'DEBUG_OBJECTS_WORK',
