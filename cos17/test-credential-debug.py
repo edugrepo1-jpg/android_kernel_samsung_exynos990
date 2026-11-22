@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 import zlib
 
@@ -23,6 +24,45 @@ config = load('credential_check', HERE / 'check-credential-debug.py')
 
 
 class DiagnosticTests(unittest.TestCase):
+    def bpf_sources(self, destination):
+        originals = {}
+        for name in ('core.c', 'cgroup.c'):
+            relative = 'kernel/bpf/' + name
+            data = subprocess.check_output(['git', 'show', 'HEAD:' + relative], cwd=HERE.parent)
+            path = destination / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            originals[name] = data.decode()
+        return originals
+
+    def test_bpf_tracing_retains_reclamation_and_rejects_reapplication(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            before = self.bpf_sources(source)
+            prepare.instrument_bpf_lifetime(source)
+            core = (source / 'kernel/bpf/core.c').read_text()
+            cgroup = (source / 'kernel/bpf/cgroup.c').read_text()
+            self.assertEqual(core.count('kfree_rcu(progs, rcu);'),
+                             before['core.c'].count('kfree_rcu(progs, rcu);'))
+            self.assertIn('if (!progs || progs == &empty_prog_array.hdr)\n\t\treturn;', core)
+            self.assertEqual(cgroup.count('rcu_replace_pointer('), before['cgroup.c'].count('rcu_replace_pointer('))
+            self.assertEqual(cgroup.count('bpf_prog_array_free(old_array);'),
+                             before['cgroup.c'].count('bpf_prog_array_free(old_array);'))
+            self.assertEqual(core.count('atomic_inc_return(&sequence) <= 1024'), 2)
+            self.assertEqual(cgroup.count('atomic_inc_return(&sequence) <= 1024'), 1)
+            with self.assertRaisesRegex(ValueError, 'Unexpected BPF'):
+                prepare.instrument_bpf_lifetime(source)
+
+    def test_unknown_bpf_activation_is_rejected_before_any_write(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            before = self.bpf_sources(source)
+            cgroup = source / 'kernel/bpf/cgroup.c'
+            cgroup.write_text(before['cgroup.c'].replace('rcu_replace_pointer(', 'unsupported_replace('))
+            with self.assertRaisesRegex(ValueError, 'Unexpected BPF'):
+                prepare.instrument_bpf_lifetime(source)
+            self.assertEqual((source / 'kernel/bpf/core.c').read_bytes(), before['core.c'].encode())
+
     def bundle(self, unsafe=False):
         files = {'apply.py': b'# fixture\n'}
         profile = {'base_commit': 'ad40137081f6481eec53073d74d5663c78c2b82d',

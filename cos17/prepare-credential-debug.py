@@ -41,6 +41,65 @@ def unpack(destination, encoded, expected):
     return profile
 
 
+def instrument_bpf_lifetime(source):
+    """Trace the allocation/replacement/free chain in the diagnostic checkout."""
+    core = source / 'kernel/bpf/core.c'
+    cgroup = source / 'kernel/bpf/cgroup.c'
+    original_core, original_cgroup = core.read_text(), cgroup.read_text()
+    allocation = '''\tif (prog_cnt)
+\t\treturn kzalloc(sizeof(struct bpf_prog_array) +
+\t\t\t       sizeof(struct bpf_prog_array_item) *
+\t\t\t       (prog_cnt + 1),
+\t\t\t       flags);
+'''
+    traced_allocation = '''\tif (prog_cnt) {
+\t\tstatic atomic_t sequence = ATOMIC_INIT(0);
+\t\tstruct bpf_prog_array *array;
+
+\t\tarray = kzalloc(sizeof(struct bpf_prog_array) +
+\t\t\t\tsizeof(struct bpf_prog_array_item) *
+\t\t\t\t(prog_cnt + 1), flags);
+\t\tif (atomic_inc_return(&sequence) <= 1024)
+\t\t\tpr_info("r8s-bpf-lifetime alloc array=%px count=%u caller=%pS\\n",
+\t\t\t\tarray, prog_cnt, (void *)_RET_IP_);
+\t\treturn array;
+\t}
+'''
+    release = '''\tif (!progs || progs == &empty_prog_array.hdr)
+\t\treturn;
+\tkfree_rcu(progs, rcu);
+'''
+    traced_release = '''\tstatic atomic_t sequence = ATOMIC_INIT(0);
+
+\tif (!progs || progs == &empty_prog_array.hdr)
+\t\treturn;
+\tif (atomic_inc_return(&sequence) <= 1024)
+\t\tpr_info("r8s-bpf-lifetime free array=%px next=%px callback=%px caller=%pS\\n",
+\t\t\tprogs, progs->rcu.next, progs->rcu.func, (void *)_RET_IP_);
+\tkfree_rcu(progs, rcu);
+'''
+    activation = '''\told_array = rcu_replace_pointer(cgrp->bpf.effective[type], old_array,
+\t\t\t\t\tlockdep_is_held(&cgroup_mutex));
+'''
+    traced_activation = '''\tstatic atomic_t sequence = ATOMIC_INIT(0);
+\tstruct bpf_prog_array *new_array = old_array;
+
+\told_array = rcu_replace_pointer(cgrp->bpf.effective[type], old_array,
+\t\t\t\t\tlockdep_is_held(&cgroup_mutex));
+\tif (atomic_inc_return(&sequence) <= 1024)
+\t\tpr_info("r8s-bpf-lifetime replace cgroup=%px type=%u old=%px new=%px\\n",
+\t\t\tcgrp, type, old_array, new_array);
+'''
+    changes = ((original_core, allocation, traced_allocation),
+               (original_core, release, traced_release),
+               (original_cgroup, activation, traced_activation))
+    if any(text.count(old) != 1 for text, old, new in changes):
+        raise ValueError('Unexpected BPF array lifetime implementation')
+    core.write_text(original_core.replace(allocation, traced_allocation)
+                    .replace(release, traced_release), newline='\n')
+    cgroup.write_text(original_cgroup.replace(activation, traced_activation), newline='\n')
+
+
 def instrument(source, fragment):
     path = source / 'build.sh'
     text = path.read_text()
@@ -67,4 +126,5 @@ if __name__ == '__main__':
     encoded = ''.join(os.environ['R8S_DIAGNOSTIC_PROFILE_' + str(i)] for i in (1, 2, 3))
     unpack(destination, encoded, os.environ['R8S_DIAGNOSTIC_SHA256'])
     instrument(source, fragment)
+    instrument_bpf_lifetime(source)
     print('Pinned diagnostic inputs and instrumentation verified')
