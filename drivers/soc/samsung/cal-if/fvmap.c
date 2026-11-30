@@ -6,7 +6,11 @@
 #include <linux/uaccess.h>
 #include <linux/kobject.h>
 #include <linux/mutex.h>
+#include <linux/seq_file.h>
 #include <soc/samsung/cal-if.h>
+#if defined(CONFIG_MODEL_R8S) && defined(CONFIG_DEBUG_FS)
+#include <dt-bindings/clock/exynos9830.h>
+#endif
 
 #include "fvmap.h"
 #include "cmucal.h"
@@ -688,6 +692,41 @@ static void fvmap_copy_from_sram(void __iomem *map_base, void __iomem *sram_base
 	}
 }
 
+#if defined(CONFIG_MODEL_R8S) && defined(CONFIG_DEBUG_FS)
+static int r8s_fvmap_show(struct seq_file *seq, void *unused)
+{
+	static const unsigned int domains[] = { ACPM_DVFS_CPUCL2, ACPM_DVFS_G3D };
+	const struct fvmap_header *map = fvmap_base;
+	int domain, level;
+
+	for (domain = 0; domain < ARRAY_SIZE(domains); domain++) {
+		unsigned int index = GET_IDX(domains[domain]);
+		const struct rate_volt *rows;
+		const struct fvmap_header *header;
+		struct vclk *vclk;
+
+		if (index >= cmucal_get_list_size(ACPM_VCLK_TYPE))
+			return -ENODEV;
+		vclk = cmucal_get_node(domains[domain]);
+		if (!vclk)
+			return -ENODEV;
+		header = &map[index];
+		if (!header->num_of_lv || header->o_ratevolt >= FVMAP_SIZE ||
+		    header->o_ratevolt % __alignof__(*rows) ||
+		    header->num_of_lv > (FVMAP_SIZE - header->o_ratevolt) / sizeof(*rows))
+			return -EINVAL;
+
+		rows = (const void *)map + header->o_ratevolt;
+		seq_printf(seq, "%s kHz uV\n", vclk->name);
+		for (level = 0; level < header->num_of_lv; level++)
+			seq_printf(seq, "%u %u\n", rows[level].rate, rows[level].volt);
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(r8s_fvmap);
+#endif
+
 int fvmap_init(void __iomem *sram_base)
 {
 	void __iomem *map_base;
@@ -697,11 +736,16 @@ int fvmap_init(void __iomem *sram_base)
 #endif /* CONFIG_SEC_FACTORY */
 
 	map_base = kzalloc(FVMAP_SIZE, GFP_KERNEL);
+	if (!map_base)
+		return -ENOMEM;
 
 	fvmap_base = map_base;
 	sram_fvmap_base = sram_base;
 	pr_info("%s:fvmap initialize %p\n", __func__, sram_base);
 	fvmap_copy_from_sram(map_base, sram_base);
+#if defined(CONFIG_MODEL_R8S) && defined(CONFIG_DEBUG_FS)
+	debugfs_create_file("r8s_fvmap", 0400, NULL, NULL, &r8s_fvmap_fops);
+#endif
 
 	/* percent margin for each doamin at runtime */
 	kobj = kobject_create_and_add("percent_margin", power_kobj);

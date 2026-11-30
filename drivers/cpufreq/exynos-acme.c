@@ -1393,29 +1393,40 @@ static int init_constraint_table_dt(struct exynos_cpufreq_domain *domain,
 					struct device_node *dn)
 {
 	struct exynos_dm_freq *table;
-	int size, index, c_index;
+	int size, rows, index, c_index, ret;
+	bool r8s_prime_mif;
 
-	/*
-	 * A DVFS Manager table row consists of CPU and MIF frequency
-	 * value, the size of a row is 64bytes. Divide size in half when
-	 * table is allocated.
-	 */
 	size = of_property_count_u32_elems(dn, "table");
 	if (size < 0)
 		return size;
+	if (!size || size % 2)
+		return -EINVAL;
 
-	table = kzalloc(sizeof(struct exynos_dm_freq) * size / 2, GFP_KERNEL);
+	rows = size / 2;
+	table = kcalloc(rows, sizeof(*table), GFP_KERNEL);
 	if (!table)
 		return -ENOMEM;
 
-	of_property_read_u32_array(dn, "table", (unsigned int *)table, size);
+	ret = of_property_read_u32_array(dn, "table", (unsigned int *)table, size);
+	if (ret)
+		goto free_table;
+
+	r8s_prime_mif = IS_ENABLED(CONFIG_MODEL_R8S) && domain->dm_type == DM_CPU_CL2 &&
+		dm->c.dm_slave == DM_MIF && dm->c.constraint_type == CONSTRAINT_MIN;
+
 	for (index = 0; index < domain->table_size; index++) {
 		unsigned int freq = domain->freq_table[index].frequency;
 
 		if (freq == CPUFREQ_ENTRY_INVALID)
 			continue;
 
-		for (c_index = 0; c_index < size / 2; c_index++) {
+		/* Keep the top memory floor for prime OPPs above the DT table. */
+		if (r8s_prime_mif && freq > table[0].master_freq) {
+			dm->c.freq_table[index].slave_freq = table[0].slave_freq;
+			continue;
+		}
+
+		for (c_index = 0; c_index < rows; c_index++) {
 			/* find row same or nearby frequency */
 			if (freq <= table[c_index].master_freq)
 				dm->c.freq_table[index].slave_freq
@@ -1427,8 +1438,9 @@ static int init_constraint_table_dt(struct exynos_cpufreq_domain *domain,
 		}
 	}
 
+free_table:
 	kfree(table);
-	return 0;
+	return ret;
 }
 
 static int init_dm(struct exynos_cpufreq_domain *domain,
