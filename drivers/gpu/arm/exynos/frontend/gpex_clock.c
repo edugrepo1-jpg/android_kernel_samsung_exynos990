@@ -452,6 +452,13 @@ static void r8s_restore_gpu_profile(void)
 	gpex_dvfs_spin_unlock(&flags);
 }
 
+void gpex_clock_r8s_reset_profile(void)
+{
+	if (clk_info.r8s_default_max_clock)
+		gpex_clock_lock_clock(GPU_CLOCK_MAX_LOCK, R8S_PROFILE_LOCK,
+				     clk_info.r8s_default_max_clock);
+}
+
 int gpex_clock_set(int clk)
 {
 	int ret = 0, target_clk = 0;
@@ -539,6 +546,12 @@ int gpex_clock_lock_clock(gpex_clock_lock_cmd_t lock_command, gpex_clock_lock_ty
 	switch (lock_command) {
 	case GPU_CLOCK_MAX_LOCK:
 		gpex_dvfs_spin_lock(&flags);
+		if (IS_ENABLED(CONFIG_MODEL_R8S) && lock_type == R8S_PROFILE_LOCK &&
+		    clk_info.r8s_default_max_clock && clock > clk_info.r8s_default_max_clock &&
+		    !gpex_thermal_is_enabled()) {
+			gpex_dvfs_spin_unlock(&flags);
+			return -EBUSY;
+		}
 		if (gpex_clock_get_table_idx(clock) < 0) {
 			valid_clock = gpex_get_valid_gpu_clock(clock, false);
 			if (valid_clock < 0) {

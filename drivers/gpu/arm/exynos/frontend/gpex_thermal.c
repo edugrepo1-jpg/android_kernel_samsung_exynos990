@@ -107,8 +107,13 @@ CREATE_SYSFS_DEVICE_READ_FUNCTION(show_tmu);
 static ssize_t set_tmu_control(const char *buf, size_t count)
 {
 	if (sysfs_streq("0", buf)) {
+		if (IS_ENABLED(CONFIG_MODEL_R8S)) {
+			gpex_thermal_set_status(false);
+			gpex_clock_r8s_reset_profile();
+		}
 		gpex_clock_lock_clock(GPU_CLOCK_MAX_UNLOCK, TMU_LOCK, 0);
-		gpex_thermal_set_status(false);
+		if (!IS_ENABLED(CONFIG_MODEL_R8S))
+			gpex_thermal_set_status(false);
 	} else if (sysfs_streq("1", buf))
 		gpex_thermal_set_status(true);
 	else
@@ -121,36 +126,21 @@ CREATE_SYSFS_DEVICE_WRITE_FUNCTION(set_tmu_control);
 
 static ssize_t show_kernel_sysfs_gpu_temp(char *buf)
 {
-	ssize_t ret = 0;
-	int err = 0;
-	int gpu_temp = 0;
-	int gpu_temp_int = 0;
-	int gpu_temp_point = 0;
-	static struct thermal_zone_device *tz;
+	struct thermal_zone_device *tz;
+	int err, gpu_temp;
 
-	/* TODO: move thermal_zone related funcs to backend */
-	if (!tz)
-		tz = thermal_zone_get_zone_by_name("G3D");
+	tz = thermal_zone_get_zone_by_name("G3D");
+	if (IS_ERR(tz))
+		return PTR_ERR(tz);
 
 	err = thermal_zone_get_temp(tz, &gpu_temp);
 	if (err) {
 		GPU_LOG(MALI_EXYNOS_ERROR, "Error reading temp of gpu thermal zone: %d\n", err);
-		return -ENODEV;
+		return err;
 	}
 
-	gpu_temp_int = gpu_temp / 1000;
-	gpu_temp_point = gpu_temp % gpu_temp_int;
-	ret += snprintf(buf + ret, PAGE_SIZE - ret, "%d.%d", gpu_temp_int, gpu_temp_point);
-
-	if (ret < PAGE_SIZE - 1) {
-		ret += snprintf(buf + ret, PAGE_SIZE - ret, "\n");
-	} else {
-		buf[PAGE_SIZE - 2] = '\n';
-		buf[PAGE_SIZE - 1] = '\0';
-		ret = PAGE_SIZE - 1;
-	}
-
-	return ret;
+	return scnprintf(buf, PAGE_SIZE, "%s%d.%03d\n", gpu_temp < 0 ? "-" : "",
+			 abs(gpu_temp / 1000), abs(gpu_temp % 1000));
 }
 CREATE_SYSFS_KOBJECT_READ_FUNCTION(show_kernel_sysfs_gpu_temp);
 

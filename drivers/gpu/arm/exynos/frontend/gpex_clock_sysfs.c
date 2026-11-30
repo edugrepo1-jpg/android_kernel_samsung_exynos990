@@ -19,7 +19,6 @@
  */
 
 #include <gpex_clock.h>
-#include <gpex_thermal.h>
 #include <gpex_pm.h>
 #include <gpex_dvfs.h>
 #include <gpex_utils.h>
@@ -505,9 +504,6 @@ GPEX_STATIC ssize_t set_r8s_profile_max(const char *buf, size_t count)
 	if ((rate != 800000 && rate != 832000 && rate != 897000) ||
 	    rate > gpex_clock_get_max_clock_limit() || gpex_clock_get_table_idx(rate) < 0)
 		return -ERANGE;
-	if (rate > clk_info->r8s_default_max_clock && !gpex_thermal_is_enabled())
-		return -EBUSY;
-
 	ret = gpex_clock_lock_clock(GPU_CLOCK_MAX_LOCK, R8S_PROFILE_LOCK, rate);
 	return ret ? ret : count;
 }

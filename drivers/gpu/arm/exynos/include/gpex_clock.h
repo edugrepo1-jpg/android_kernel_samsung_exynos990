@@ -103,6 +103,7 @@ int gpex_clock_set(int clk);
  */
 int gpex_clock_lock_clock(gpex_clock_lock_cmd_t lock_command, gpex_clock_lock_type_t lock_type,
 			  int clock);
+void gpex_clock_r8s_reset_profile(void);
 
 /*************************************
  * GETTERS
