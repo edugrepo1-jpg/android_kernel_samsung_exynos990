@@ -19,6 +19,7 @@
  */
 
 #include <soc/samsung/cal-if.h>
+#include <soc/samsung/exynos9830-r8s-sweep.h>
 
 #include <gpexbe_devicetree.h>
 
@@ -105,6 +106,9 @@ int gpexbe_clock_init(void)
 
 	pm_info.boot_clock = cal_dfs_get_boot_freq(cal_id);
 	pm_info.max_clock_limit = (int)cal_dfs_get_max_freq(cal_id);
+	if (IS_ENABLED(CONFIG_MODEL_R8S) &&
+	    gpexbe_devicetree_get_int(gpu_max_clock) == R8S_SWEEP_G3D_KHZ)
+		pm_info.max_clock_limit = R8S_SWEEP_G3D_KHZ;
 
 	gpex_utils_get_exynos_context()->pm_info = &pm_info;
 

@@ -19,7 +19,7 @@ if [[ "$(git -C KernelSU-Next rev-parse --is-shallow-repository)" == true ]]; th
     git -C KernelSU-Next fetch --unshallow --tags origin
 fi
 python3 cos17/test-manual-hooks.py
-python3 cos17/test-r8s-gpu-profile.py
+python3 cos17/test-r8s-sweep.py
 python3 cos17/verify.py source
 bash build.sh -m r8s -k y -r n
 python3 cos17/verify.py output

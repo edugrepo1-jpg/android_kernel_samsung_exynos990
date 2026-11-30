@@ -27,6 +27,123 @@
 
 #include "../exynos-hiu.h"
 
+#ifdef CONFIG_MODEL_R8S
+#include <dt-bindings/clock/exynos9830.h>
+#include <soc/samsung/exynos9830-r8s-sweep.h>
+#include "exynos9830/cmucal-node.h"
+
+static unsigned long r8s_g3d_native_pll_hz;
+
+static int r8s_sweep_g3d_switch_pll(unsigned long target, unsigned long rollback)
+{
+	unsigned long switch_rate;
+	int ret, mux_ret;
+
+	/* Keep the G3D clock supplied while CAL reprograms the PLL. */
+	switch_rate = ra_recalc_rate(MUX_CLKCMU_G3D_SWITCH_USER);
+	if (!switch_rate || switch_rate > rollback || ra_get_value(MUX_CLK_G3D_BUSD))
+		return -EIO;
+	ret = ra_set_value(MUX_CLK_G3D_BUSD, 1);
+	if (ret)
+		return ret;
+
+	ret = vclk_set_rate(PLL_G3D, target);
+	if (!ret && ra_recalc_rate(PLL_G3D) != target)
+		ret = -EIO;
+	if (ret && vclk_set_rate(PLL_G3D, rollback))
+		return ret;
+
+	mux_ret = ra_set_value(MUX_CLK_G3D_BUSD, 0);
+	if (!ret && mux_ret && !vclk_set_rate(PLL_G3D, rollback))
+		ra_set_value(MUX_CLK_G3D_BUSD, 0);
+	return ret ? ret : mux_ret;
+}
+
+static int r8s_sweep_g3d_enter(struct vclk *vclk)
+{
+	const unsigned long sweep_hz = R8S_SWEEP_G3D_KHZ * 1000UL;
+	unsigned long native_hz, previous;
+	int ret;
+
+	if (!vclk || !vclk->lut || vclk->lut[0].rate != R8S_SWEEP_G3D_BASE_KHZ ||
+	    vclk->max_freq != R8S_SWEEP_G3D_BASE_KHZ)
+		return -EINVAL;
+	previous = vclk_recalc_rate(ACPM_DVFS_G3D);
+	if (!previous || previous > R8S_SWEEP_G3D_BASE_KHZ)
+		return -EIO;
+	ret = exynos_acpm_set_rate(GET_IDX(ACPM_DVFS_G3D), R8S_SWEEP_G3D_BASE_KHZ);
+	if (ret)
+		return ret;
+
+	native_hz = ra_recalc_rate(PLL_G3D);
+	if (native_hz != R8S_SWEEP_G3D_BASE_KHZ * 1000UL) {
+		ret = -EIO;
+		goto restore_acpm;
+	}
+	WRITE_ONCE(r8s_g3d_native_pll_hz, native_hz);
+	ret = r8s_sweep_g3d_switch_pll(sweep_hz, native_hz);
+	if (ret)
+		goto restore_acpm;
+	if (ra_recalc_rate(CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK) != sweep_hz) {
+		ret = r8s_sweep_g3d_switch_pll(native_hz, sweep_hz);
+		if (ret)
+			return ret;
+		ret = -EIO;
+		goto restore_acpm;
+	}
+	vclk->vrate = R8S_SWEEP_G3D_KHZ;
+	return 0;
+
+restore_acpm:
+	if (ra_recalc_rate(PLL_G3D) <= R8S_SWEEP_G3D_BASE_KHZ * 1000UL &&
+	    !ra_get_value(MUX_CLK_G3D_BUSD)) {
+		WRITE_ONCE(r8s_g3d_native_pll_hz, 0);
+		if (!exynos_acpm_set_rate(GET_IDX(ACPM_DVFS_G3D), previous))
+			vclk->vrate = previous;
+	}
+	return ret;
+}
+
+static int r8s_sweep_g3d_leave(void)
+{
+	unsigned long native_hz = READ_ONCE(r8s_g3d_native_pll_hz);
+	const unsigned long sweep_hz = R8S_SWEEP_G3D_KHZ * 1000UL;
+	int ret;
+
+	if (!native_hz)
+		return 0;
+	if (ra_recalc_rate(PLL_G3D) == sweep_hz) {
+		ret = r8s_sweep_g3d_switch_pll(native_hz, sweep_hz);
+		if (ret)
+			return ret;
+	}
+	WRITE_ONCE(r8s_g3d_native_pll_hz, 0);
+	return 0;
+}
+
+static int r8s_sweep_prime_set_rate(struct vclk *vclk)
+{
+	unsigned int id = GET_IDX(ACPM_DVFS_CPUCL2);
+	unsigned long previous;
+	int ret;
+
+	if (!vclk || vclk->max_freq != R8S_SWEEP_PRIME_KHZ)
+		return -EINVAL;
+	previous = exynos_acpm_get_rate(id);
+	if (previous < vclk->min_freq || previous > R8S_SWEEP_PRIME_KHZ)
+		return -EIO;
+	ret = exynos_acpm_set_rate(id, R8S_SWEEP_PRIME_KHZ);
+	if (ret)
+		return ret;
+	if (exynos_acpm_get_rate(id) != R8S_SWEEP_PRIME_KHZ) {
+		exynos_acpm_set_rate(id, previous);
+		return -EIO;
+	}
+	vclk->vrate = R8S_SWEEP_PRIME_KHZ;
+	return 0;
+}
+#endif
+
 static DEFINE_SPINLOCK(pmucal_cpu_lock);
 
 unsigned int cal_clk_is_enabled(unsigned int id)
@@ -60,6 +177,17 @@ int cal_dfs_set_rate(unsigned int id, unsigned long rate)
 	int ret;
 
 	if (IS_ACPM_VCLK(id)) {
+#ifdef CONFIG_MODEL_R8S
+		if (id == ACPM_DVFS_CPUCL2 && rate == R8S_SWEEP_PRIME_KHZ)
+			return r8s_sweep_prime_set_rate(cmucal_get_node(id));
+		if (id == ACPM_DVFS_G3D) {
+			if (rate == R8S_SWEEP_G3D_KHZ)
+				return r8s_sweep_g3d_enter(cmucal_get_node(id));
+			ret = r8s_sweep_g3d_leave();
+			if (ret)
+				return ret;
+		}
+#endif
 		if (cal_check_hiu_dvfs_id && cal_check_hiu_dvfs_id(id))
 			ret = exynos_hiu_set_freq(id, rate);
 		else
@@ -107,6 +235,11 @@ unsigned long cal_dfs_get_rate(unsigned int id)
 {
 	unsigned long ret;
 
+#ifdef CONFIG_MODEL_R8S
+	if (id == ACPM_DVFS_G3D && READ_ONCE(r8s_g3d_native_pll_hz) &&
+	    ra_recalc_rate(CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK) == R8S_SWEEP_G3D_KHZ * 1000UL)
+		return R8S_SWEEP_G3D_KHZ;
+#endif
 	if (cal_check_hiu_dvfs_id && cal_check_hiu_dvfs_id(id))
 		return exynos_hiu_get_freq(id);
 

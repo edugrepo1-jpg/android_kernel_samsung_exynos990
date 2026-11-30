@@ -22,6 +22,10 @@
 #include <linux/of.h>
 #include <linux/sysfs.h>
 #include <linux/slab.h>
+#ifdef CONFIG_MODEL_R8S
+#include <soc/samsung/cal-if.h>
+#include <soc/samsung/exynos9830-r8s-sweep.h>
+#endif
 
 #include <gpex_utils.h>
 #include <gpexbe_devicetree.h>
@@ -303,40 +307,31 @@ gpu_dt *gpexbe_devicetree_get_gpu_dt(void)
 	return &dt_info;
 }
 
-static void r8s_add_valhalla_gpu_level(void)
+#ifdef CONFIG_MODEL_R8S
+static void r8s_sweep_gpu_table(void)
 {
-	int clock_rows = dt_info.gpu_dvfs_table_size.row;
-	int qos_rows = dt_info.gpu_cl_pmqos_table_size.row;
-	dt_clock_item *new_clock;
-	struct _dt_clqos_item *new_qos;
+	struct dvfs_rate_volt rates[48];
+	unsigned int id = dt_info.g3d_cmu_cal_id;
+	int levels;
 
-	/* Derive the upper level from the matching 832 MHz QoS entries. */
-	if (!clock_table || !clqos_table || clock_rows < 2 || qos_rows < 2 ||
-	    clock_table[0].clock != 832000 || clqos_table[0].clock != 832000)
+	if (!clock_table || !clqos_table || dt_info.gpu_dvfs_table_size.row < 2 ||
+	    dt_info.gpu_cl_pmqos_table_size.row < 2 || dt_info.gpu_max_clock != 800000 ||
+	    clock_table[0].clock != 832000 || clqos_table[0].clock != 832000 ||
+	    clock_table[1].clock != 800000 ||
+	    cal_dfs_get_max_freq(id) != R8S_SWEEP_G3D_BASE_KHZ)
 		return;
 
-	new_clock = kcalloc(clock_rows + 1, sizeof(*new_clock), GFP_KERNEL);
-	new_qos = kcalloc(qos_rows + 1, sizeof(*new_qos), GFP_KERNEL);
-	if (!new_clock || !new_qos) {
-		kfree(new_clock);
-		kfree(new_qos);
+	levels = cal_dfs_get_lv_num(id);
+	if (levels < 1 || levels > (int)ARRAY_SIZE(rates) ||
+	    cal_dfs_get_rate_asv_table(id, rates) != levels ||
+	    rates[0].rate != R8S_SWEEP_G3D_BASE_KHZ || !rates[0].volt)
 		return;
-	}
 
-	memcpy(new_clock + 1, clock_table, clock_rows * sizeof(*clock_table));
-	new_clock[0] = clock_table[0];
-	new_clock[0].clock = 897000;
-	memcpy(new_qos + 1, clqos_table, qos_rows * sizeof(*clqos_table));
-	new_qos[0] = clqos_table[0];
-	new_qos[0].clock = 897000;
-
-	kfree(clock_table);
-	kfree(clqos_table);
-	clock_table = new_clock;
-	clqos_table = new_qos;
-	dt_info.gpu_dvfs_table_size.row++;
-	dt_info.gpu_cl_pmqos_table_size.row++;
+	clock_table[0].clock = R8S_SWEEP_G3D_KHZ;
+	clqos_table[0].clock = R8S_SWEEP_G3D_KHZ;
+	dt_info.gpu_max_clock = R8S_SWEEP_G3D_KHZ;
 }
+#endif
 
 /************************************************************************
  * INIT and TERM functions
@@ -348,8 +343,9 @@ int gpexbe_devicetree_init(struct device *dev)
 	read_from_dt();
 	build_clk_table();
 	build_cl_pmqos_table();
-	if (IS_ENABLED(CONFIG_MODEL_R8S))
-		r8s_add_valhalla_gpu_level();
+#ifdef CONFIG_MODEL_R8S
+	r8s_sweep_gpu_table();
+#endif
 	read_interactive_info_array();
 
 	dt_info.gpu_dvfs_table = clock_table;

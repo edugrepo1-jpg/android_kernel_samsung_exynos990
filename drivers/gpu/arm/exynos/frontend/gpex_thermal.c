@@ -107,13 +107,8 @@ CREATE_SYSFS_DEVICE_READ_FUNCTION(show_tmu);
 static ssize_t set_tmu_control(const char *buf, size_t count)
 {
 	if (sysfs_streq("0", buf)) {
-		if (IS_ENABLED(CONFIG_MODEL_R8S)) {
-			gpex_thermal_set_status(false);
-			gpex_clock_r8s_reset_profile();
-		}
 		gpex_clock_lock_clock(GPU_CLOCK_MAX_UNLOCK, TMU_LOCK, 0);
-		if (!IS_ENABLED(CONFIG_MODEL_R8S))
-			gpex_thermal_set_status(false);
+		gpex_thermal_set_status(false);
 	} else if (sysfs_streq("1", buf))
 		gpex_thermal_set_status(true);
 	else

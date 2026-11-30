@@ -33,6 +33,10 @@
 #include <soc/samsung/exynos-cpuhp.h>
 #include <soc/samsung/exynos-cpupm.h>
 #include <soc/samsung/exynos-alt.h>
+#ifdef CONFIG_MODEL_R8S
+#include <dt-bindings/clock/exynos9830.h>
+#include <soc/samsung/exynos9830-r8s-sweep.h>
+#endif
 
 #include "exynos-acme.h"
 #include "exynos-ufc.h"
@@ -1545,8 +1549,14 @@ static __init int init_domain(struct exynos_cpufreq_domain *domain,
 	 * tree and CAL. In case of min-freq, min frequency is selected
 	 * to bigger one.
 	 */
-	if (!of_property_read_u32(dn, "max-freq", &val))
+	if (!of_property_read_u32(dn, "max-freq", &val)) {
+#ifdef CONFIG_MODEL_R8S
+		if (domain->cal_id == ACPM_DVFS_CPUCL2 &&
+		    domain->max_freq == R8S_SWEEP_PRIME_KHZ)
+			val = R8S_SWEEP_PRIME_KHZ;
+#endif
 		domain->max_freq = min(domain->max_freq, val);
+	}
 	if (!of_property_read_u32(dn, "min-freq", &val))
 		domain->min_freq = max(domain->min_freq, val);
 

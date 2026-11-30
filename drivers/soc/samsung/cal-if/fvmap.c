@@ -8,8 +8,10 @@
 #include <linux/mutex.h>
 #include <linux/seq_file.h>
 #include <soc/samsung/cal-if.h>
-#if defined(CONFIG_MODEL_R8S) && defined(CONFIG_DEBUG_FS)
+#if defined(CONFIG_MODEL_R8S)
 #include <dt-bindings/clock/exynos9830.h>
+#include <soc/samsung/ect_parser.h>
+#include <soc/samsung/exynos9830-r8s-sweep.h>
 #endif
 
 #include "fvmap.h"
@@ -605,6 +607,87 @@ static const struct attribute_group asv_g_spec_grp = {
 #endif
 #endif /* CONFIG_SEC_FACTORY */
 
+#if defined(CONFIG_MODEL_R8S)
+static unsigned long r8s_pms_khz(u32 pms)
+{
+	u32 p = (pms >> 8) & 0x3f;
+	u32 m = (pms >> 16) & 0x3ff;
+
+	return p ? (26000UL * m / p) >> (pms & 7) : 0;
+}
+
+static void r8s_sweep_prime_fvmap(void __iomem *sram, struct vclk *vclk,
+				 const struct fvmap_header *h)
+{
+	const u32 target_pms = (514U << 16) | (4U << 8);
+	const u32 max_uv = 1100000;
+	struct ect_dvfs_domain *ect;
+	struct pll_header __iomem *pll;
+	struct rate_volt __iomem *rows;
+	u32 base_uv, next_uv, next_rate, estimated_uv, slope, pll_off, native_pms;
+
+	if (vclk->id != ACPM_DVFS_CPUCL2 || !vclk->lut || vclk->num_rates < 2 ||
+	    vclk->lut[0].rate != R8S_SWEEP_PRIME_NATIVE_KHZ ||
+	    vclk->boot_freq == vclk->lut[0].rate || vclk->resume_freq == vclk->lut[0].rate ||
+	    h->init_lv == 0 || h->num_of_pll != 1 ||
+	    h->num_of_lv != vclk->num_rates || h->num_of_lv > 48 ||
+	    h->o_ratevolt % sizeof(u32) ||
+	    h->o_ratevolt > FVMAP_SIZE - h->num_of_lv * sizeof(*rows) ||
+	    h->o_members % sizeof(u16) || h->o_members > FVMAP_SIZE - sizeof(u16))
+		return;
+
+	ect = ect_dvfs_get_domain(ect_get_block(BLOCK_DVFS), vclk->name);
+	if (!ect || !ect->list_level || ect->num_of_level != vclk->num_rates ||
+	    ect->list_level[0].level != R8S_SWEEP_PRIME_NATIVE_KHZ)
+		return;
+
+	pll_off = readw(sram + h->o_members);
+	if (pll_off % sizeof(u32) || pll_off > FVMAP_SIZE - sizeof(*pll) - sizeof(u32))
+		return;
+	pll = sram + pll_off;
+	rows = sram + h->o_ratevolt;
+	native_pms = readl(&pll->pms[0]);
+	if (!readw(&pll->level) || readl(&pll->addr) != 0xad20005c ||
+	    readl(&rows[0].rate) != R8S_SWEEP_PRIME_NATIVE_KHZ ||
+	    r8s_pms_khz(native_pms) != R8S_SWEEP_PRIME_NATIVE_KHZ)
+		return;
+
+	next_rate = readl(&rows[1].rate);
+	base_uv = readl(&rows[0].volt);
+	next_uv = readl(&rows[1].volt);
+	if (next_rate != vclk->lut[1].rate || !next_rate ||
+	    next_rate >= R8S_SWEEP_PRIME_NATIVE_KHZ ||
+	    !next_uv || next_uv > base_uv || base_uv < 600000 || base_uv > max_uv)
+		return;
+
+	/* Sweep extrapolates the top two OPPs, adds 50 mV and applies a 1.1 V ceiling. */
+	slope = next_uv < base_uv ? min(5000U, (base_uv - next_uv) * 1000 /
+					  (R8S_SWEEP_PRIME_NATIVE_KHZ - next_rate)) : 250U;
+	estimated_uv = base_uv + 50000 + slope *
+		       (R8S_SWEEP_PRIME_KHZ - R8S_SWEEP_PRIME_NATIVE_KHZ) / 1000;
+	estimated_uv = min(max_uv, roundup(estimated_uv, 10000U));
+
+	writel(estimated_uv, &rows[0].volt);
+	writel(target_pms, &pll->pms[0]);
+	writel(R8S_SWEEP_PRIME_KHZ, &rows[0].rate);
+	/* The shared row must be complete before publishing it to cpufreq. */
+	wmb();
+	if (readl(&rows[0].rate) != R8S_SWEEP_PRIME_KHZ ||
+	    readl(&rows[0].volt) != estimated_uv || readl(&pll->pms[0]) != target_pms) {
+		writel(R8S_SWEEP_PRIME_NATIVE_KHZ, &rows[0].rate);
+		writel(native_pms, &pll->pms[0]);
+		writel(base_uv, &rows[0].volt);
+		return;
+	}
+	ect->list_level[0].level = R8S_SWEEP_PRIME_KHZ;
+	ect->list_level[0].level_en = 1;
+	vclk->lut[0].rate = R8S_SWEEP_PRIME_KHZ;
+	vclk->max_freq = R8S_SWEEP_PRIME_KHZ;
+	pr_info("r8s Sweep: prime firmware row %u kHz, planned %u uV\n",
+		R8S_SWEEP_PRIME_KHZ, estimated_uv);
+}
+#endif
+
 static void fvmap_copy_from_sram(void __iomem *map_base, void __iomem *sram_base)
 {
 	volatile struct fvmap_header *fvmap_header, *header;
@@ -682,6 +765,14 @@ static void fvmap_copy_from_sram(void __iomem *map_base, void __iomem *sram_base
 				pr_info("  DVFS CMU addr:0x%x\n", member_addr);
 		}
 
+#if defined(CONFIG_MODEL_R8S)
+		if (vclk->id == ACPM_DVFS_CPUCL2) {
+			r8s_sweep_prime_fvmap(sram_base, vclk,
+					      (const struct fvmap_header *)&fvmap_header[i]);
+			if (vclk->max_freq != R8S_SWEEP_PRIME_KHZ)
+				pr_warn("r8s Sweep: prime firmware row did not pass validation\n");
+		}
+#endif
 		for (j = 0; j < fvmap_header[i].num_of_lv; j++) {
 			new->table[j].rate = old->table[j].rate;
 			new->table[j].volt = old->table[j].volt;
