@@ -114,10 +114,22 @@ void *gpu_dvfs_get_governor_info(void)
 	return &governor_info;
 }
 
+static bool gpu_dvfs_can_raise(int utilization)
+{
+	const int clock = dvfs->table[dvfs->step].clock;
+
+	if (utilization > dvfs->table[dvfs->step].max_threshold)
+		return true;
+
+	/* The 800 and 832 MHz rows originally stopped stepping at 100%. */
+	return IS_ENABLED(CONFIG_MODEL_R8S) && utilization == 100 && clock >= 800000 &&
+	       clock < gpex_clock_get_max_lock();
+}
+
 static int gpu_dvfs_governor_default(int utilization)
 {
 	if ((dvfs->step > gpex_clock_get_table_idx(gpex_clock_get_max_clock())) &&
-	    (utilization > dvfs->table[dvfs->step].max_threshold)) {
+	    gpu_dvfs_can_raise(utilization)) {
 		dvfs->step--;
 		if (dvfs->table[dvfs->step].clock > gpex_clock_get_max_clock_limit())
 			dvfs->step = gpex_clock_get_table_idx(gpex_clock_get_max_clock_limit());
@@ -141,9 +153,10 @@ static int gpu_dvfs_governor_default(int utilization)
 static int gpu_dvfs_governor_interactive(int utilization)
 {
 	if ((dvfs->step > gpex_clock_get_table_idx(gpex_clock_get_max_clock())) &&
-	    (utilization > dvfs->table[dvfs->step].max_threshold)) {
+	    gpu_dvfs_can_raise(utilization)) {
 		int highspeed_level = gpex_clock_get_table_idx(dvfs->interactive.highspeed_clock);
-		if ((highspeed_level > 0) && (dvfs->step > highspeed_level) &&
+		if ((highspeed_level > 0 || (IS_ENABLED(CONFIG_MODEL_R8S) && highspeed_level == 0)) &&
+		    (dvfs->step > highspeed_level) &&
 		    (utilization > dvfs->interactive.highspeed_load)) {
 			if (dvfs->interactive.delay_count == dvfs->interactive.highspeed_delay) {
 				dvfs->step = highspeed_level;

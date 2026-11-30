@@ -36,6 +36,7 @@ struct _clock_info {
 	int gpu_max_clock;
 	int gpu_min_clock;
 	int gpu_max_clock_limit;
+	int r8s_default_max_clock;
 	int boot_clock; // was known as gpu_dvfs_start_clock
 	int cur_clock;
 	gpu_clock_info *table;

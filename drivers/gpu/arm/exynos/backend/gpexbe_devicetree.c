@@ -303,6 +303,41 @@ gpu_dt *gpexbe_devicetree_get_gpu_dt(void)
 	return &dt_info;
 }
 
+static void r8s_add_valhalla_gpu_level(void)
+{
+	int clock_rows = dt_info.gpu_dvfs_table_size.row;
+	int qos_rows = dt_info.gpu_cl_pmqos_table_size.row;
+	dt_clock_item *new_clock;
+	struct _dt_clqos_item *new_qos;
+
+	/* Derive the upper level from the matching 832 MHz QoS entries. */
+	if (!clock_table || !clqos_table || clock_rows < 2 || qos_rows < 2 ||
+	    clock_table[0].clock != 832000 || clqos_table[0].clock != 832000)
+		return;
+
+	new_clock = kcalloc(clock_rows + 1, sizeof(*new_clock), GFP_KERNEL);
+	new_qos = kcalloc(qos_rows + 1, sizeof(*new_qos), GFP_KERNEL);
+	if (!new_clock || !new_qos) {
+		kfree(new_clock);
+		kfree(new_qos);
+		return;
+	}
+
+	memcpy(new_clock + 1, clock_table, clock_rows * sizeof(*clock_table));
+	new_clock[0] = clock_table[0];
+	new_clock[0].clock = 897000;
+	memcpy(new_qos + 1, clqos_table, qos_rows * sizeof(*clqos_table));
+	new_qos[0] = clqos_table[0];
+	new_qos[0].clock = 897000;
+
+	kfree(clock_table);
+	kfree(clqos_table);
+	clock_table = new_clock;
+	clqos_table = new_qos;
+	dt_info.gpu_dvfs_table_size.row++;
+	dt_info.gpu_cl_pmqos_table_size.row++;
+}
+
 /************************************************************************
  * INIT and TERM functions
  ************************************************************************/
@@ -313,6 +348,8 @@ int gpexbe_devicetree_init(struct device *dev)
 	read_from_dt();
 	build_clk_table();
 	build_cl_pmqos_table();
+	if (IS_ENABLED(CONFIG_MODEL_R8S))
+		r8s_add_valhalla_gpu_level();
 	read_interactive_info_array();
 
 	dt_info.gpu_dvfs_table = clock_table;

@@ -57,5 +57,6 @@ int gpex_thermal_gpu_throttle(int frequency);
  * gpex_thermal_set_status() - enables or disables gpu thermal throttling
  */
 void gpex_thermal_set_status(bool status);
+bool gpex_thermal_is_enabled(void);
 
 #endif /* _MALI_EXYNOS_THERMAL_H_ */

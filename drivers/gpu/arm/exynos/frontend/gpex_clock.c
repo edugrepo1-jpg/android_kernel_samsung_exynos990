@@ -23,6 +23,7 @@
 #include <gpex_clock.h>
 #include <gpex_qos.h>
 #include <gpex_pm.h>
+#include <gpex_thermal.h>
 #include <gpex_dvfs.h>
 #include <gpex_ifpo.h>
 #include <gpex_utils.h>
@@ -36,6 +37,29 @@
 #define CPU_MAX INT_MAX
 
 static struct _clock_info clk_info;
+
+static void r8s_prepare_gpu_profiles(void)
+{
+	int base, step832, step897;
+
+	if (clk_info.gpu_max_clock != 800000 || clk_info.gpu_max_clock_limit < 832000)
+		return;
+
+	base = gpex_clock_get_table_idx(800000);
+	step832 = gpex_clock_get_table_idx(832000);
+	if (base < 1 || step832 != base - 1 || !clk_info.table[step832].voltage)
+		return;
+
+	clk_info.r8s_default_max_clock = 800000;
+	clk_info.user_max_lock[R8S_PROFILE_LOCK] = 800000;
+	clk_info.max_lock = 800000;
+	clk_info.gpu_max_clock = 832000;
+
+	step897 = gpex_clock_get_table_idx(897000);
+	if (step832 > 0 && step897 == step832 - 1 && clk_info.table[step897].voltage)
+		clk_info.gpu_max_clock = 897000;
+	clk_info.gpu_max_clock_limit = clk_info.gpu_max_clock;
+}
 
 int gpex_clock_get_boot_clock(void)
 {
@@ -81,12 +105,16 @@ static int gpex_clock_update_config_data_from_dt(void)
 	int ret = 0;
 	struct freq_volt *fv_array;
 	int asv_lv_num;
+	int table_max;
 	int i, j;
 
 	clk_info.gpu_max_clock = gpexbe_devicetree_get_int(gpu_max_clock);
 	clk_info.gpu_min_clock = gpexbe_devicetree_get_int(gpu_min_clock);
 	clk_info.boot_clock = gpexbe_clock_get_boot_freq();
 	clk_info.gpu_max_clock_limit = gpexbe_clock_get_max_freq();
+	table_max = clk_info.gpu_max_clock;
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && table_max == 800000)
+		table_max = max(table_max, min(clk_info.gpu_max_clock_limit, 897000));
 
 	/* TODO: rename the table_size variable to something more sensible like  row_cnt */
 	clk_info.table_size = gpexbe_devicetree_get_int(gpu_dvfs_table_size.row);
@@ -107,7 +135,7 @@ static int gpex_clock_update_config_data_from_dt(void)
 		int cal_vol = fv_array[i].volt;
 		dt_clock_item *dt_clock_table = gpexbe_devicetree_get_clock_table();
 
-		if (cal_freq <= clk_info.gpu_max_clock && cal_freq >= clk_info.gpu_min_clock) {
+		if (cal_freq <= table_max && cal_freq >= clk_info.gpu_min_clock) {
 			for (j = 0; j < clk_info.table_size; j++) {
 				if (cal_freq == dt_clock_table[j].clock) {
 					clk_info.table[j].clock = cal_freq;
@@ -118,6 +146,13 @@ static int gpex_clock_update_config_data_from_dt(void)
 	}
 
 	kfree(fv_array);
+	if (IS_ENABLED(CONFIG_MODEL_R8S)) {
+		r8s_prepare_gpu_profiles();
+		for (i = 0; i < clk_info.table_size; i++) {
+			if (clk_info.table[i].clock > clk_info.gpu_max_clock)
+				memset(&clk_info.table[i], 0, sizeof(*clk_info.table));
+		}
+	}
 
 	return 0;
 }
@@ -147,11 +182,16 @@ static int set_clock_using_calapi(int clk)
 
 	gpexbe_debug_dbg_snapshot_freq_in(clk_info.cur_clock, clk);
 
-	gpexbe_clock_set_rate(clk);
+	ret = gpexbe_clock_set_rate(clk);
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && ret)
+		goto err;
 
 	gpexbe_debug_dbg_snapshot_freq_out(clk_info.cur_clock, clk);
 
 	clk_info.cur_clock = gpexbe_clock_get_rate();
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && clk_info.r8s_default_max_clock &&
+	    clk > clk_info.r8s_default_max_clock && clk_info.cur_clock != clk)
+		ret = -EIO;
 
 	GPU_LOG_DETAILED(MALI_EXYNOS_DEBUG, LSI_CLOCK_VALUE, clk, clk_info.cur_clock,
 			 "clock set: %d, clock get: %d\n", clk, clk_info.cur_clock);
@@ -266,7 +306,12 @@ static int gpex_clock_set_helper(int clock)
 	if (is_up)
 		gpex_qos_set_from_clock(clock);
 
-	set_clock_using_calapi(clock);
+	ret = set_clock_using_calapi(clock);
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && ret) {
+		if (is_up && prev_clock > 0)
+			gpex_qos_set_from_clock(prev_clock);
+		return ret;
+	}
 
 	if (!is_up)
 		gpex_qos_set_from_clock(clock);
@@ -274,7 +319,7 @@ static int gpex_clock_set_helper(int clock)
 	gpex_clock_update_time_in_state(prev_clock);
 	prev_clock = clock;
 
-	return ret;
+	return 0;
 }
 
 int gpex_clock_init_time_in_state(void)
@@ -298,12 +343,26 @@ int gpex_clock_init_time_in_state(void)
 static int gpu_check_target_clock(int clock)
 {
 	int target_clock = clock;
+	int thermal_fallback = 0;
 
 	if (gpex_clock_get_table_idx(target_clock) < 0)
 		return -1;
 
-	if (!gpex_dvfs_get_status())
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && clk_info.r8s_default_max_clock &&
+	    !gpex_thermal_is_enabled())
+		thermal_fallback = clk_info.r8s_default_max_clock;
+
+	if (!gpex_dvfs_get_status()) {
+		if (IS_ENABLED(CONFIG_MODEL_R8S) && clk_info.r8s_default_max_clock) {
+			int limit = READ_ONCE(clk_info.max_lock);
+
+			if (thermal_fallback)
+				limit = min(limit, thermal_fallback);
+			if (limit > 0)
+				return min(target_clock, limit);
+		}
 		return target_clock;
+	}
 
 	GPU_LOG(MALI_EXYNOS_DEBUG, "clock: %d, min: %d, max: %d\n", clock, clk_info.min_lock,
 		clk_info.max_lock);
@@ -314,6 +373,8 @@ static int gpu_check_target_clock(int clock)
 
 	if ((clk_info.max_lock > 0) && (target_clock > clk_info.max_lock))
 		target_clock = clk_info.max_lock;
+	if (thermal_fallback)
+		target_clock = min(target_clock, thermal_fallback);
 
 	/* TODO: I don't think this required as it is set in gpex_dvfs_set_clock_callback */
 	//gpex_dvfs_set_step(gpex_clock_get_table_idx(target_clock));
@@ -332,6 +393,7 @@ int gpex_clock_init(struct device **dev)
 	clk_info.kbdev = container_of(dev, struct kbase_device, dev);
 	clk_info.max_lock = 0;
 	clk_info.min_lock = 0;
+	clk_info.r8s_default_max_clock = 0;
 
 	for (i = 0; i < NUMBER_LOCK; i++) {
 		clk_info.user_max_lock[i] = 0;
@@ -374,6 +436,22 @@ int gpex_clock_get_clock_slow(void)
 	return gpexbe_clock_get_rate();
 }
 
+static void r8s_restore_gpu_profile(void)
+{
+	unsigned long flags;
+	int limit = clk_info.r8s_default_max_clock;
+	int i;
+
+	gpex_dvfs_spin_lock(&flags);
+	clk_info.user_max_lock[R8S_PROFILE_LOCK] = limit;
+	for (i = 0; i < NUMBER_LOCK; i++) {
+		if (clk_info.user_max_lock[i] > 0)
+			limit = min(limit, clk_info.user_max_lock[i]);
+	}
+	clk_info.max_lock = limit;
+	gpex_dvfs_spin_unlock(&flags);
+}
+
 int gpex_clock_set(int clk)
 {
 	int ret = 0, target_clk = 0;
@@ -410,9 +488,18 @@ int gpex_clock_set(int clk)
 	gpex_pm_unlock();
 
 	/* QOS is set here */
-	gpex_clock_set_helper(target_clk);
-
-	ret = gpex_dvfs_set_clock_callback();
+	ret = gpex_clock_set_helper(target_clk);
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && ret && clk_info.r8s_default_max_clock &&
+	    target_clk > clk_info.r8s_default_max_clock) {
+		pr_warn_ratelimited("r8s mali: CAL rejected %d kHz (%d), restoring %d kHz cap\n",
+				    target_clk, ret, clk_info.r8s_default_max_clock);
+		r8s_restore_gpu_profile();
+		if (clk_info.cur_clock > clk_info.max_lock)
+			gpex_clock_set_helper(clk_info.max_lock);
+		gpex_dvfs_set_clock_callback();
+	}
+	if (!ret)
+		ret = gpex_dvfs_set_clock_callback();
 
 	mutex_unlock(&clk_info.clock_lock);
 

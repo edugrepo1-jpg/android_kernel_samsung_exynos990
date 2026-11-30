@@ -19,6 +19,7 @@
  */
 
 #include <gpex_clock.h>
+#include <gpex_thermal.h>
 #include <gpex_pm.h>
 #include <gpex_dvfs.h>
 #include <gpex_utils.h>
@@ -486,6 +487,33 @@ GPEX_STATIC ssize_t show_gpu_freq_table(char *buf)
 }
 CREATE_SYSFS_KOBJECT_READ_FUNCTION(show_gpu_freq_table)
 
+#if IS_ENABLED(CONFIG_MODEL_R8S)
+GPEX_STATIC ssize_t show_r8s_profile_max(char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 READ_ONCE(clk_info->user_max_lock[R8S_PROFILE_LOCK]));
+}
+CREATE_SYSFS_KOBJECT_READ_FUNCTION(show_r8s_profile_max)
+
+GPEX_STATIC ssize_t set_r8s_profile_max(const char *buf, size_t count)
+{
+	int ret, rate;
+
+	ret = kstrtoint(buf, 10, &rate);
+	if (ret)
+		return ret;
+	if ((rate != 800000 && rate != 832000 && rate != 897000) ||
+	    rate > gpex_clock_get_max_clock_limit() || gpex_clock_get_table_idx(rate) < 0)
+		return -ERANGE;
+	if (rate > clk_info->r8s_default_max_clock && !gpex_thermal_is_enabled())
+		return -EBUSY;
+
+	ret = gpex_clock_lock_clock(GPU_CLOCK_MAX_LOCK, R8S_PROFILE_LOCK, rate);
+	return ret ? ret : count;
+}
+CREATE_SYSFS_KOBJECT_WRITE_FUNCTION(set_r8s_profile_max)
+#endif
+
 int gpex_clock_sysfs_init(struct _clock_info *_clk_info)
 {
 	clk_info = _clk_info;
@@ -506,6 +534,11 @@ int gpex_clock_sysfs_init(struct _clock_info *_clk_info)
 					  set_mm_min_lock_dvfs);
 	GPEX_UTILS_SYSFS_KOBJECT_FILE_ADD_RO(gpu_clock, show_clock);
 	GPEX_UTILS_SYSFS_KOBJECT_FILE_ADD_RO(gpu_freq_table, show_gpu_freq_table);
+#if IS_ENABLED(CONFIG_MODEL_R8S)
+	if (clk_info->r8s_default_max_clock)
+		GPEX_UTILS_SYSFS_KOBJECT_FILE_ADD(gpu_r8s_profile_max_clock,
+						  show_r8s_profile_max, set_r8s_profile_max);
+#endif
 
 	return 0;
 }

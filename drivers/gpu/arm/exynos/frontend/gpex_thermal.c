@@ -34,7 +34,12 @@ static struct _thermal_info thermal;
 
 void gpex_thermal_set_status(bool status)
 {
-	thermal.tmu_enabled = status;
+	WRITE_ONCE(thermal.tmu_enabled, status);
+}
+
+bool gpex_thermal_is_enabled(void)
+{
+	return READ_ONCE(thermal.tmu_enabled);
 }
 
 int gpex_thermal_gpu_normal(void)
@@ -103,9 +108,9 @@ static ssize_t set_tmu_control(const char *buf, size_t count)
 {
 	if (sysfs_streq("0", buf)) {
 		gpex_clock_lock_clock(GPU_CLOCK_MAX_UNLOCK, TMU_LOCK, 0);
-		thermal.tmu_enabled = false;
+		gpex_thermal_set_status(false);
 	} else if (sysfs_streq("1", buf))
-		thermal.tmu_enabled = true;
+		gpex_thermal_set_status(true);
 	else
 		GPU_LOG(MALI_EXYNOS_WARNING, "%s: invalid value - only [0 or 1] is available\n",
 			__func__);
