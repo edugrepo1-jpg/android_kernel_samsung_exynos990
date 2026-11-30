@@ -162,6 +162,17 @@ err:
 	return ret;
 }
 
+int gpex_clock_get_table_bounds(int *max_idx, int *min_idx)
+{
+	*max_idx = gpex_clock_get_table_idx(gpex_clock_get_max_clock());
+	*min_idx = gpex_clock_get_table_idx(gpex_clock_get_min_clock());
+
+	if (*max_idx < 0 || *min_idx < *max_idx)
+		return -EINVAL;
+
+	return 0;
+}
+
 int gpex_get_valid_gpu_clock(int clock, bool is_round_up)
 {
 	int i, min_clock_idx, max_clock_idx;
@@ -170,23 +181,23 @@ int gpex_get_valid_gpu_clock(int clock, bool is_round_up)
 	if (clock == 0)
 		return 0;
 
-	min_clock_idx = gpex_clock_get_table_idx(gpex_clock_get_min_clock());
-	max_clock_idx = gpex_clock_get_table_idx(gpex_clock_get_max_clock());
+	if (gpex_clock_get_table_bounds(&max_clock_idx, &min_clock_idx))
+		return -EINVAL;
 
-	if ((clock - gpex_clock_get_min_clock()) < 0)
+	if (clock < gpex_clock_get_min_clock())
 		return clk_info.table[min_clock_idx].clock;
 
 	if (is_round_up) {
 		/* Round Up if min lock sequence */
 		/* ex) invalid input 472Mhz -> valid min lock 400Mhz?500Mhz? -> min lock = 500Mhz */
 		for (i = min_clock_idx; i >= max_clock_idx; i--)
-			if (clock - (int)(clk_info.table[i].clock) <= 0)
+			if (clk_info.table[i].clock && clock <= (int)clk_info.table[i].clock)
 				return clk_info.table[i].clock;
 	} else {
 		/* Round Down if max lock sequence. */
 		/* ex) invalid input 472Mhz -> valid max lock 400Mhz?500Mhz? -> max lock = 400Mhz */
 		for (i = max_clock_idx; i <= min_clock_idx; i++)
-			if (clock - (int)(clk_info.table[i].clock) >= 0)
+			if (clk_info.table[i].clock && clock >= (int)clk_info.table[i].clock)
 				return clk_info.table[i].clock;
 	}
 
@@ -197,13 +208,15 @@ int gpex_clock_update_time_in_state(int clock)
 {
 	u64 current_time;
 	int level = gpex_clock_get_table_idx(clock);
+	int max_clk_idx, min_clk_idx;
 
 	if (clk_info.prev_time_in_state_time == 0)
 		clk_info.prev_time_in_state_time = get_jiffies_64();
 
 	current_time = get_jiffies_64();
-	if ((level >= gpex_clock_get_table_idx(clk_info.gpu_max_clock)) &&
-	    (level <= gpex_clock_get_table_idx(clk_info.gpu_min_clock))) {
+	if (level >= 0 &&
+	    !gpex_clock_get_table_bounds(&max_clk_idx, &min_clk_idx) &&
+	    level >= max_clk_idx && level <= min_clk_idx) {
 		clk_info.table[level].time += current_time - clk_info.prev_time_in_state_time;
 		clk_info.table[level].time_busy +=
 			(u64)((current_time - clk_info.prev_time_in_state_time)
@@ -267,8 +280,12 @@ static int gpex_clock_set_helper(int clock)
 int gpex_clock_init_time_in_state(void)
 {
 	int i;
-	int max_clk_idx = gpex_clock_get_table_idx(clk_info.gpu_max_clock);
-	int min_clk_idx = gpex_clock_get_table_idx(clk_info.gpu_min_clock);
+	int max_clk_idx, min_clk_idx;
+	int ret;
+
+	ret = gpex_clock_get_table_bounds(&max_clk_idx, &min_clk_idx);
+	if (ret)
+		return ret;
 
 	for (i = max_clk_idx; i <= min_clk_idx; i++) {
 		clk_info.table[i].time = 0;
@@ -341,7 +358,7 @@ int gpex_clock_get_table_idx(int clock)
 {
 	int i;
 
-	if (clock < clk_info.gpu_min_clock)
+	if (!clk_info.table || clock <= 0 || clock < clk_info.gpu_min_clock)
 		return -1;
 
 	for (i = 0; i < clk_info.table_size; i++) {

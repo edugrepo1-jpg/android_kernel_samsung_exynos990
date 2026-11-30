@@ -72,19 +72,18 @@ CREATE_SYSFS_DEVICE_WRITE_FUNCTION(set_clock)
 
 GPEX_STATIC int gpu_get_asv_table(char *buf, size_t buf_size)
 {
-	int i = 0;
-	int len = 0;
-	int min_clock_idx = 0;
+	int i, len;
+	int max_clock_idx, min_clock_idx;
 
-	if (buf == NULL)
+	if (!buf || gpex_clock_get_table_bounds(&max_clock_idx, &min_clock_idx))
 		return 0;
 
-	len += snprintf(buf + len, buf_size - len, "GPU, vol\n");
+	len = scnprintf(buf, buf_size, "GPU, vol\n");
 
-	min_clock_idx = gpex_clock_get_table_idx(clk_info->gpu_min_clock);
-
-	for (i = gpex_clock_get_table_idx(clk_info->gpu_max_clock); i <= min_clock_idx; i++) {
-		len += snprintf(buf + len, buf_size - len, "%d, %7d\n", clk_info->table[i].clock,
+	for (i = max_clock_idx; i <= min_clock_idx; i++) {
+		if (!clk_info->table[i].clock)
+			continue;
+		len += scnprintf(buf + len, buf_size - len, "%d, %7d\n", clk_info->table[i].clock,
 				clk_info->table[i].voltage);
 	}
 
@@ -112,13 +111,17 @@ CREATE_SYSFS_DEVICE_READ_FUNCTION(show_asv_table)
 GPEX_STATIC ssize_t show_time_in_state(char *buf)
 {
 	ssize_t ret = 0;
-	int i;
+	int i, max_clock_idx, min_clock_idx;
+
+	if (gpex_clock_get_table_bounds(&max_clock_idx, &min_clock_idx))
+		return -EINVAL;
 
 	gpex_clock_update_time_in_state(gpex_pm_get_status(true) * clk_info->cur_clock);
 
-	for (i = gpex_clock_get_table_idx(clk_info->gpu_min_clock);
-	     i >= gpex_clock_get_table_idx(clk_info->gpu_max_clock); i--) {
-		ret += snprintf(buf + ret, PAGE_SIZE - ret, "%d %llu %llu\n",
+	for (i = min_clock_idx; i >= max_clock_idx; i--) {
+		if (!clk_info->table[i].clock)
+			continue;
+		ret += scnprintf(buf + ret, PAGE_SIZE - ret, "%d %llu %llu\n",
 				clk_info->table[i].clock, clk_info->table[i].time,
 				clk_info->table[i].time_busy / 100);
 	}
@@ -135,7 +138,10 @@ CREATE_SYSFS_DEVICE_READ_FUNCTION(show_time_in_state)
 
 GPEX_STATIC ssize_t reset_time_in_state(const char *buf, size_t count)
 {
-	gpex_clock_init_time_in_state();
+	int ret = gpex_clock_init_time_in_state();
+
+	if (ret)
+		return ret;
 
 	return count;
 }
@@ -160,7 +166,8 @@ GPEX_STATIC ssize_t set_max_lock_dvfs(const char *buf, size_t count)
 		clock = gpex_get_valid_gpu_clock(clock, false);
 
 		ret = gpex_clock_get_table_idx(clock);
-		if ((ret < gpex_clock_get_table_idx(gpex_clock_get_max_clock())) ||
+		if (ret < 0 ||
+		    (ret < gpex_clock_get_table_idx(gpex_clock_get_max_clock())) ||
 		    (ret > gpex_clock_get_table_idx(gpex_clock_get_min_clock()))) {
 			GPU_LOG(MALI_EXYNOS_WARNING, "%s: invalid clock value (%d)\n", __func__,
 				clock);
@@ -254,7 +261,8 @@ GPEX_STATIC ssize_t set_min_lock_dvfs(const char *buf, size_t count)
 		clock = gpex_get_valid_gpu_clock(clock, true);
 
 		ret = gpex_clock_get_table_idx(clock);
-		if ((ret < gpex_clock_get_table_idx(gpex_clock_get_max_clock())) ||
+		if (ret < 0 ||
+		    (ret < gpex_clock_get_table_idx(gpex_clock_get_max_clock())) ||
 		    (ret > gpex_clock_get_table_idx(gpex_clock_get_min_clock()))) {
 			GPU_LOG(MALI_EXYNOS_WARNING, "%s: invalid clock value (%d)\n", __func__,
 				clock);
@@ -348,7 +356,8 @@ GPEX_STATIC ssize_t set_mm_min_lock_dvfs(const char *buf, size_t count)
 		clock = gpex_get_valid_gpu_clock(clock, true);
 
 		ret = gpex_clock_get_table_idx(clock);
-		if ((ret < gpex_clock_get_table_idx(gpex_clock_get_max_clock())) ||
+		if (ret < 0 ||
+		    (ret < gpex_clock_get_table_idx(gpex_clock_get_max_clock())) ||
 		    (ret > gpex_clock_get_table_idx(gpex_clock_get_min_clock()))) {
 			GPU_LOG(MALI_EXYNOS_WARNING, "%s: invalid clock value (%d)\n", __func__,
 				clock);
@@ -454,17 +463,15 @@ CREATE_SYSFS_DEVICE_READ_FUNCTION(show_min_lock_status)
 GPEX_STATIC ssize_t show_gpu_freq_table(char *buf)
 {
 	ssize_t ret = 0;
-	int i = 0;
+	int i, max_clock_idx, min_clock_idx;
 
-	/* TODO: find a better way to make sure this table is initialized...
-	 * May be freq table should be initializesd even if DVFS is disabled?
-	 * */
-	if (!clk_info->table)
-		return ret;
+	if (gpex_clock_get_table_bounds(&max_clock_idx, &min_clock_idx))
+		return 0;
 
-	for (i = gpex_clock_get_table_idx(clk_info->gpu_min_clock);
-	     i >= gpex_clock_get_table_idx(clk_info->gpu_max_clock); i--) {
-		ret += snprintf(buf + ret, PAGE_SIZE - ret, "%d ", clk_info->table[i].clock);
+	for (i = min_clock_idx; i >= max_clock_idx; i--) {
+		if (!clk_info->table[i].clock)
+			continue;
+		ret += scnprintf(buf + ret, PAGE_SIZE - ret, "%d ", clk_info->table[i].clock);
 	}
 
 	if (ret < PAGE_SIZE - 1) {
