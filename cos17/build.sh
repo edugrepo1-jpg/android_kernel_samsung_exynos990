@@ -13,9 +13,11 @@ if ! git cat-file -e "$BASE_COMMIT^{commit}" 2>/dev/null; then
 fi
 test "$(git rev-parse "$BASE_COMMIT^{commit}")" = "$BASE_COMMIT"
 
-test "$(git -C KernelSU-Next rev-parse HEAD)" = c81cdf51c3bb606836c6fc9a7cc858053eb0bc62
-git -C KernelSU-Next apply --check "$PWD/cos17/ksu-sepolicy.patch"
-git -C KernelSU-Next apply "$PWD/cos17/ksu-sepolicy.patch"
+test "$(git -C KernelSU-Next rev-parse HEAD)" = e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
+# Upstream derives the Manager-visible version from the submodule history.
+if [[ "$(git -C KernelSU-Next rev-parse --is-shallow-repository)" == true ]]; then
+    git -C KernelSU-Next fetch --unshallow --tags origin
+fi
 python3 cos17/test-manual-hooks.py
 python3 cos17/verify.py source
 bash build.sh -m r8s -k y -r n
