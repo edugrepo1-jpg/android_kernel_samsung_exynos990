@@ -77,7 +77,7 @@ static int gpex_clock_lock_clock(int command, int lock_type, int rate)
 }
 '''
 
-cases = '''
+cases = r'''
 int main(void)
 {
     char temp[PAGE_SIZE];
