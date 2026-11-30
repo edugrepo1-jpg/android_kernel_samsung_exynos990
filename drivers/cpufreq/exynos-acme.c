@@ -385,6 +385,7 @@ static int __exynos_cpufreq_target(struct cpufreq_policy *policy,
 {
 	struct exynos_cpufreq_domain *domain = find_domain(policy->cpu);
 	unsigned int resolve_freq;
+	unsigned int current_freq;
 	int ret = 0;
 	struct dev_pm_opp *opp;
 	struct device *dev = get_cpu_device(policy->cpu);
@@ -400,10 +401,30 @@ static int __exynos_cpufreq_target(struct cpufreq_policy *policy,
 		goto out;
 	}
 
-	if (domain->old != get_freq(domain)) {
-		pr_err("oops, inconsistency between domain->old:%d, real clk:%d\n",
-			domain->old, get_freq(domain));
-		BUG_ON(1);
+	current_freq = get_freq(domain);
+	if (domain->old != current_freq) {
+		if (!IS_ENABLED(CONFIG_MODEL_R8S)) {
+			pr_err("CPUFREQ domain%d cached %u kHz, CAL %u kHz\n",
+			       domain->id, domain->old, current_freq);
+			BUG();
+		}
+
+		/* A stale cache after a power transition is recoverable on r8s. */
+		opp = dev_pm_opp_find_freq_exact(dev, (unsigned long)current_freq * 1000,
+						true);
+		if (IS_ERR(opp)) {
+			pr_warn_ratelimited("CPUFREQ domain%d invalid CAL rate %u kHz\n",
+					    domain->id, current_freq);
+			ret = PTR_ERR(opp);
+			goto out;
+		}
+		dev_pm_opp_put(opp);
+		pr_warn_ratelimited("CPUFREQ domain%d resync %u -> %u kHz\n",
+				    domain->id, domain->old, current_freq);
+		domain->old = current_freq;
+		policy->cur = current_freq;
+		arch_set_freq_scale(&domain->cpus, current_freq,
+				    min(policy->max, domain->qos_max_freq));
 	}
 
 	resolve_freq = exynos_cpufreq_resolve(policy, target_freq);
@@ -419,6 +440,14 @@ static int __exynos_cpufreq_target(struct cpufreq_policy *policy,
 		opp = dev_pm_opp_find_freq_ceil(dev, &freq_khz);
 		if (opp == ERR_PTR(-ERANGE))
 			opp = dev_pm_opp_find_freq_floor(dev, &freq_khz);
+	}
+
+	if (IS_ENABLED(CONFIG_MODEL_R8S)) {
+		if (IS_ERR(opp)) {
+			ret = PTR_ERR(opp);
+			goto out;
+		}
+		dev_pm_opp_put(opp);
 	}
 
 	target_freq = (freq_khz / 1000);
