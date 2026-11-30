@@ -18,7 +18,18 @@ CHARGING = ('drivers/battery_v2/sec_battery.c',
 def source():
     for name in CHARGING:
         original = subprocess.check_output(['git', 'show', BASE + ':' + name])
-        if Path(name).read_bytes() != original:
+        expected = original
+        if name == CHARGING[0]:
+            expected = original.replace(b'Default is OFF at boot.',
+                                        b'Default is ON at boot.', 1)
+            marker = b'\treturn battery->charge_max_mode && battery->charging_enabled &&\n'
+            guard = (b'\tif (IS_ENABLED(CONFIG_MODEL_R8S) &&\n'
+                     b'\t    battery->cable_type == SEC_BATTERY_CABLE_WIRELESS_FAKE)\n'
+                     b'\t\treturn false;\n\n')
+            if expected.count(marker) != 1:
+                raise ValueError('Unexpected Charge Max V3 helper in the reference')
+            expected = expected.replace(marker, guard + marker)
+        if Path(name).read_bytes() != expected:
             raise ValueError('Charging source changed: ' + name)
     battery = Path(CHARGING[0]).read_text()
     if battery.count('battery->charge_max_mode = true;') != 1:
@@ -36,7 +47,8 @@ def source():
             raise ValueError('Missing syscall/manual-hook integration: ' + name)
     if 'ksu_handle_fstat64_ret(&fd, &statbuf);' not in Path('fs/stat.c').read_text():
         raise ValueError('Missing compat fstat64 RC size hook')
-    print('Source: original V3/charging DTS unchanged; close_range and manual hooks registered')
+    print('Source: V3 enabled with the r8s wireless-detection guard, charging DTS verified, '
+          'close_range and manual hooks registered')
 
 
 def output():

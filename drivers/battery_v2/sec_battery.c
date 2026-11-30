@@ -40,10 +40,14 @@ bool batt_boot_complete = false;
  *
  * Independent protection paths remain active: LRP, AICL, direct-charger
  * temperature, mix temperature, swelling, health/OVP, full/taper and
- * charger-IC protection.  Default is OFF at boot.
+ * charger-IC protection.  Default is ON at boot.
  */
 bool sec_bat_charge_max_mode_active(struct sec_battery_info *battery)
 {
+	if (IS_ENABLED(CONFIG_MODEL_R8S) &&
+	    battery->cable_type == SEC_BATTERY_CABLE_WIRELESS_FAKE)
+		return false;
+
 	return battery->charge_max_mode && battery->charging_enabled &&
 		!battery->store_mode && is_wired_type(battery->cable_type);
 }
