@@ -22,10 +22,6 @@
 #include <linux/of.h>
 #include <linux/sysfs.h>
 #include <linux/slab.h>
-#ifdef CONFIG_MODEL_R8S
-#include <soc/samsung/cal-if.h>
-#include <soc/samsung/exynos9830-r8s-sweep.h>
-#endif
 
 #include <gpex_utils.h>
 #include <gpexbe_devicetree.h>
@@ -307,32 +303,6 @@ gpu_dt *gpexbe_devicetree_get_gpu_dt(void)
 	return &dt_info;
 }
 
-#ifdef CONFIG_MODEL_R8S
-static void r8s_sweep_gpu_table(void)
-{
-	struct dvfs_rate_volt rates[48];
-	unsigned int id = dt_info.g3d_cmu_cal_id;
-	int levels;
-
-	if (!clock_table || !clqos_table || dt_info.gpu_dvfs_table_size.row < 2 ||
-	    dt_info.gpu_cl_pmqos_table_size.row < 2 || dt_info.gpu_max_clock != 800000 ||
-	    clock_table[0].clock != 832000 || clqos_table[0].clock != 832000 ||
-	    clock_table[1].clock != 800000 ||
-	    cal_dfs_get_max_freq(id) != R8S_SWEEP_G3D_BASE_KHZ)
-		return;
-
-	levels = cal_dfs_get_lv_num(id);
-	if (levels < 1 || levels > (int)ARRAY_SIZE(rates) ||
-	    cal_dfs_get_rate_asv_table(id, rates) != levels ||
-	    rates[0].rate != R8S_SWEEP_G3D_BASE_KHZ || !rates[0].volt)
-		return;
-
-	clock_table[0].clock = R8S_SWEEP_G3D_KHZ;
-	clqos_table[0].clock = R8S_SWEEP_G3D_KHZ;
-	dt_info.gpu_max_clock = R8S_SWEEP_G3D_KHZ;
-}
-#endif
-
 /************************************************************************
  * INIT and TERM functions
  ************************************************************************/
@@ -343,9 +313,6 @@ int gpexbe_devicetree_init(struct device *dev)
 	read_from_dt();
 	build_clk_table();
 	build_cl_pmqos_table();
-#ifdef CONFIG_MODEL_R8S
-	r8s_sweep_gpu_table();
-#endif
 	read_interactive_info_array();
 
 	dt_info.gpu_dvfs_table = clock_table;

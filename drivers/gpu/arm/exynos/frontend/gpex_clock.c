@@ -19,7 +19,6 @@
  */
 
 #include <linux/slab.h>
-#include <soc/samsung/exynos9830-r8s-sweep.h>
 
 #include <gpex_clock.h>
 #include <gpex_qos.h>
@@ -82,14 +81,12 @@ static int gpex_clock_update_config_data_from_dt(void)
 	int ret = 0;
 	struct freq_volt *fv_array;
 	int asv_lv_num;
-	int table_max;
 	int i, j;
 
 	clk_info.gpu_max_clock = gpexbe_devicetree_get_int(gpu_max_clock);
 	clk_info.gpu_min_clock = gpexbe_devicetree_get_int(gpu_min_clock);
 	clk_info.boot_clock = gpexbe_clock_get_boot_freq();
 	clk_info.gpu_max_clock_limit = gpexbe_clock_get_max_freq();
-	table_max = clk_info.gpu_max_clock;
 
 	/* TODO: rename the table_size variable to something more sensible like  row_cnt */
 	clk_info.table_size = gpexbe_devicetree_get_int(gpu_dvfs_table_size.row);
@@ -110,11 +107,7 @@ static int gpex_clock_update_config_data_from_dt(void)
 		int cal_vol = fv_array[i].volt;
 		dt_clock_item *dt_clock_table = gpexbe_devicetree_get_clock_table();
 
-		if (IS_ENABLED(CONFIG_MODEL_R8S) && table_max == R8S_SWEEP_G3D_KHZ &&
-		    cal_freq == R8S_SWEEP_G3D_BASE_KHZ)
-			cal_freq = R8S_SWEEP_G3D_KHZ;
-
-		if (cal_freq <= table_max && cal_freq >= clk_info.gpu_min_clock) {
+		if (cal_freq <= clk_info.gpu_max_clock && cal_freq >= clk_info.gpu_min_clock) {
 			for (j = 0; j < clk_info.table_size; j++) {
 				if (cal_freq == dt_clock_table[j].clock) {
 					clk_info.table[j].clock = cal_freq;
@@ -161,9 +154,6 @@ static int set_clock_using_calapi(int clk)
 	gpexbe_debug_dbg_snapshot_freq_out(clk_info.cur_clock, clk);
 
 	clk_info.cur_clock = gpexbe_clock_get_rate();
-	if (IS_ENABLED(CONFIG_MODEL_R8S) && clk == R8S_SWEEP_G3D_KHZ &&
-	    clk_info.cur_clock != clk)
-		ret = -EIO;
 
 	GPU_LOG_DETAILED(MALI_EXYNOS_DEBUG, LSI_CLOCK_VALUE, clk, clk_info.cur_clock,
 			 "clock set: %d, clock get: %d\n", clk, clk_info.cur_clock);
