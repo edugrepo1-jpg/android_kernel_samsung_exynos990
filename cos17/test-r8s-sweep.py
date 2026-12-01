@@ -28,7 +28,9 @@ header = '''
 #define WRITE_ONCE(value, new_value) ((value) = (new_value))
 #define pr_warn_ratelimited(...) ((void)0)
 #define pr_warn_once(...) ((void)0)
+#define pr_info(...) ((void)0)
 #define min(a, b) ((a) < (b) ? (a) : (b))
+#define roundup(value, step) (((value) + (step) - 1) / (step) * (step))
 
 typedef uint32_t u32;
 struct dvfs_rate_volt { unsigned long rate; unsigned int volt; };
@@ -78,6 +80,9 @@ cases = '''
 int main(void)
 {
     verify_pll_switch();
+    r8s_sweep_gpu_table();
+    assert(dt_info.gpu_max_clock == 800000);
+    verify_g3d_fvmap();
     cal_max = 832000;
     r8s_sweep_gpu_table();
     assert(dt_info.gpu_max_clock == 800000 && clocks[0].clock == 832000);
@@ -89,7 +94,7 @@ int main(void)
     cal_volt = 0;
     r8s_sweep_gpu_table();
     assert(dt_info.gpu_max_clock == 800000 && clocks[0].clock == 832000);
-    cal_volt = 737500;
+    cal_volt = 850000;
     r8s_sweep_gpu_table();
     assert(dt_info.gpu_max_clock == 1196000 && clocks[0].clock == 1196000);
     assert(qos[0].clock == 1196000 && clocks[1].clock == 800000);
@@ -108,7 +113,53 @@ int main(void)
     assert(r8s_pms_khz(0) == 0);
     verify_gpu_timeout();
     verify_runtime_off();
-    puts("PASS: r8s Sweep defaults, TMU priority, PLL, fault recovery and runtime PM");
+    puts("PASS: r8s Sweep G3D voltage, TMU, PLL, fault recovery and runtime PM");
+}
+'''
+
+fvmap_fixture = '''
+#define __iomem
+#define STEP_UV 6250
+#define FVMAP_SIZE 8192
+struct rate_volt { u32 rate, volt; };
+struct lut_entry { u32 rate; };
+struct vclk { struct lut_entry *lut; unsigned int num_rates; };
+struct fvmap_header { unsigned int num_of_lv, num_of_pll, o_ratevolt; };
+static bool r8s_sweep_g3d_voltage_ready, reject_write;
+static u32 readl(u32 *addr) { return *addr; }
+static void writel(u32 value, u32 *addr)
+{
+    if (!reject_write)
+        *addr = value;
+}
+'''
+
+fvmap_cases = '''
+static void verify_g3d_fvmap(void)
+{
+    struct rate_volt rows[] = {{897000, 737500}, {832000, 725000}};
+    struct lut_entry lut[] = {{897000}, {832000}};
+    struct vclk vclk = {lut, 2};
+    struct fvmap_header header = {2, 1, 0};
+
+    assert(r8s_sweep_g3d_voltage(897000, 737500, 832000, 725000) == 850000);
+    assert(r8s_sweep_g3d_voltage(897000, 737500, 832000, 737500) == 862500);
+    assert(r8s_sweep_g3d_voltage(897000, 1000000, 832000, 600000) == 1100000);
+    assert(!r8s_sweep_g3d_voltage(832000, 737500, 800000, 725000));
+    assert(!r8s_sweep_g3d_voltage(897000, 737500, 832000, 743750));
+
+    reject_write = true;
+    r8s_sweep_g3d_fvmap(rows, &vclk, &header);
+    assert(!fvmap_r8s_sweep_g3d_ready() && rows[0].volt == 737500);
+    reject_write = false;
+    header.o_ratevolt = FVMAP_SIZE;
+    r8s_sweep_g3d_fvmap(rows, &vclk, &header);
+    assert(!fvmap_r8s_sweep_g3d_ready());
+    header.o_ratevolt = 0;
+    r8s_sweep_g3d_fvmap(rows, &vclk, &header);
+    assert(fvmap_r8s_sweep_g3d_ready());
+    assert(rows[0].rate == 897000 && rows[0].volt == 850000);
+    assert(rows[1].rate == 832000 && rows[1].volt == 725000);
 }
 '''
 
@@ -352,6 +403,14 @@ with TemporaryDirectory(prefix='r8s-sweep-') as directory:
     binary = Path(directory) / 'sweep'
     test.write_text('\n'.join([
         Path('include/soc/samsung/exynos9830-r8s-sweep.h').read_text(), header,
+        fvmap_fixture,
+        function('drivers/soc/samsung/cal-if/fvmap.c', 'bool fvmap_r8s_sweep_g3d_ready(void)'),
+        function('drivers/soc/samsung/cal-if/fvmap.c',
+                 'static u32 r8s_sweep_g3d_voltage(u32 base_khz, u32 base_uv, u32 next_khz, u32 next_uv)'),
+        function('drivers/soc/samsung/cal-if/fvmap.c',
+                 'static void r8s_sweep_g3d_fvmap(void __iomem *sram, struct vclk *vclk,\n'
+                 '\t\t\t       const struct fvmap_header *h)'),
+        fvmap_cases,
         function(GPU / 'backend/gpexbe_devicetree.c', 'static void r8s_sweep_gpu_table(void)'),
         function(GPU / 'frontend/gpex_clock.c', 'int gpex_clock_get_max_lock(void)'),
         function(GPU / 'frontend/gpex_clock.c', 'static int gpu_check_target_clock(int clock)'),

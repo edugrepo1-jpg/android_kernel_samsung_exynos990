@@ -30,6 +30,11 @@
 #include <mali_kbase_as_fault_debugfs.h>
 #include <mmu/mali_kbase_mmu_internal.h>
 
+#ifdef CONFIG_MODEL_R8S
+#include <gpex_clock.h>
+#include <mali_kbase_reset_gpu.h>
+#endif
+
 void kbase_mmu_get_as_setup(struct kbase_mmu_table *mmut,
 		struct kbase_mmu_setup * const setup)
 {
@@ -142,6 +147,20 @@ void kbase_mmu_report_fault_and_kill(struct kbase_context *kctx,
 		access_type, kbase_gpu_access_type_name(fault->status),
 		source_id,
 		kctx->pid);
+
+#ifdef CONFIG_MODEL_R8S
+	/* Terminal faults can precede any error reported by a job slot. */
+	switch (exception_type & AS_FAULTSTATUS_EXCEPTION_CODE_MASK) {
+	case AS_FAULTSTATUS_EXCEPTION_CODE_TRANSLATION_FAULT:
+	case AS_FAULTSTATUS_EXCEPTION_CODE_TRANSTAB_BUS_FAULT:
+	case AS_FAULTSTATUS_EXCEPTION_CODE_ADDRESS_SIZE_FAULT:
+		if (gpex_clock_note_gpu_fault() && !kbase_reset_gpu_silent(kbdev))
+			dev_err(kbdev->dev, "Sweep GPU terminal MMU fault: immediate reset queued\n");
+		break;
+	default:
+		break;
+	}
+#endif
 
 	/* hardware counters dump fault handling */
 	spin_lock_irqsave(&kbdev->hwcnt.lock, flags);

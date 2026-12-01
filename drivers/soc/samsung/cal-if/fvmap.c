@@ -608,6 +608,64 @@ static const struct attribute_group asv_g_spec_grp = {
 #endif /* CONFIG_SEC_FACTORY */
 
 #if defined(CONFIG_MODEL_R8S)
+static bool r8s_sweep_g3d_voltage_ready;
+
+bool fvmap_r8s_sweep_g3d_ready(void)
+{
+	return READ_ONCE(r8s_sweep_g3d_voltage_ready);
+}
+
+static u32 r8s_sweep_g3d_voltage(u32 base_khz, u32 base_uv, u32 next_khz, u32 next_uv)
+{
+	u32 slope, target_uv;
+
+	if (base_khz != R8S_SWEEP_G3D_BASE_KHZ || !next_khz ||
+	    next_khz >= base_khz || base_uv < 600000 ||
+	    base_uv >= R8S_SWEEP_G3D_MAX_UV || !next_uv || next_uv > base_uv)
+		return 0;
+
+	slope = (base_uv - next_uv) * 1000U / (base_khz - next_khz);
+	slope = slope ? min(slope, 5000U) : 250U;
+	target_uv = base_uv + R8S_SWEEP_G3D_TRIM_UV +
+		    slope * (R8S_SWEEP_G3D_KHZ - base_khz) / 1000U;
+	return min(R8S_SWEEP_G3D_MAX_UV, roundup(target_uv, (u32)STEP_UV));
+}
+
+static void r8s_sweep_g3d_fvmap(void __iomem *sram, struct vclk *vclk,
+			       const struct fvmap_header *h)
+{
+	struct rate_volt __iomem *rows;
+	u32 base_khz, base_uv, next_khz, target_uv;
+
+	if (!vclk->lut || vclk->num_rates < 2 || h->num_of_lv != vclk->num_rates ||
+	    h->num_of_pll != 1 || h->o_ratevolt % sizeof(u32) ||
+	    h->o_ratevolt > FVMAP_SIZE - h->num_of_lv * sizeof(*rows))
+		return;
+
+	rows = sram + h->o_ratevolt;
+	base_khz = readl(&rows[0].rate);
+	base_uv = readl(&rows[0].volt);
+	next_khz = readl(&rows[1].rate);
+	if (base_khz != vclk->lut[0].rate || next_khz != vclk->lut[1].rate)
+		return;
+
+	target_uv = r8s_sweep_g3d_voltage(base_khz, base_uv, next_khz,
+					  readl(&rows[1].volt));
+	if (!target_uv)
+		return;
+
+	/* Sweep's PLL mode raises the voltage of the existing firmware level. */
+	writel(target_uv, &rows[0].volt);
+	if (readl(&rows[0].volt) != target_uv || readl(&rows[0].rate) != base_khz) {
+		writel(base_uv, &rows[0].volt);
+		return;
+	}
+
+	WRITE_ONCE(r8s_sweep_g3d_voltage_ready, true);
+	pr_info("r8s Sweep: G3D firmware level %u kHz, voltage %u -> %u uV\n",
+		base_khz, base_uv, target_uv);
+}
+
 static unsigned long r8s_pms_khz(u32 pms)
 {
 	u32 p = (pms >> 8) & 0x3f;
@@ -771,6 +829,11 @@ static void fvmap_copy_from_sram(void __iomem *map_base, void __iomem *sram_base
 					      (const struct fvmap_header *)&fvmap_header[i]);
 			if (vclk->max_freq != R8S_SWEEP_PRIME_KHZ)
 				pr_warn("r8s Sweep: prime firmware row did not pass validation\n");
+		} else if (vclk->id == ACPM_DVFS_G3D) {
+			r8s_sweep_g3d_fvmap(sram_base, vclk,
+					    (const struct fvmap_header *)&fvmap_header[i]);
+			if (!fvmap_r8s_sweep_g3d_ready())
+				pr_warn("r8s Sweep: G3D firmware voltage did not pass validation\n");
 		}
 #endif
 		for (j = 0; j < fvmap_header[i].num_of_lv; j++) {

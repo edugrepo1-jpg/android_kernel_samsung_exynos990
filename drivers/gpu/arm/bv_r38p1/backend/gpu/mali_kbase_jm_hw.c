@@ -433,12 +433,13 @@ void kbase_job_done(struct kbase_device *kbdev, u32 done)
 
 #ifdef CONFIG_MODEL_R8S
 				if ((completion_code == BASE_JD_EVENT_JOB_READ_FAULT ||
-				     completion_code == BASE_JD_EVENT_JOB_BUS_FAULT) &&
+				     completion_code == BASE_JD_EVENT_JOB_BUS_FAULT ||
+				     completion_code == BASE_JD_EVENT_DATA_INVALID_FAULT) &&
 				    gpex_clock_note_gpu_fault()) {
 					kbase_reg_write(kbdev,
 						JOB_CONTROL_REG(JOB_IRQ_CLEAR), done);
 					if (!kbase_reset_gpu_silent(kbdev))
-						dev_err(kbdev->dev, "Sweep GPU read/bus fault 0x%x: immediate reset queued\n",
+						dev_err(kbdev->dev, "Sweep GPU job fault 0x%x: immediate reset queued\n",
 							completion_code);
 					return;
 				}
@@ -1096,6 +1097,11 @@ static void kbasep_reset_timeout_worker(struct work_struct *data)
 
 	KBASE_KTRACE_ADD_JM(kbdev, JM_BEGIN_RESET_WORKER, NULL, NULL, 0u, 0);
 
+#ifdef CONFIG_MODEL_R8S
+	/* The pending reset keeps runtime suspend from gating the domain. */
+	gpex_clock_restore_safe_rate();
+#endif
+
 	/* Disable GPU hardware counters.
 	 * This call will block until counters are disabled.
 	 */
@@ -1151,7 +1157,7 @@ static void kbasep_reset_timeout_worker(struct work_struct *data)
 	kbdev->irq_reset_flush = false;
 
 #ifdef CONFIG_MODEL_R8S
-	/* Return to a native clock before sending the GPU reset command. */
+	/* Retry once after draining any fault work that raced with reset. */
 	gpex_clock_restore_safe_rate();
 #endif
 

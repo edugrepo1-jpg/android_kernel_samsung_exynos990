@@ -316,7 +316,8 @@ static void r8s_sweep_gpu_table(void)
 
 	/* Publish the high OPP only once its ACPM base has been confirmed. */
 	dt_info.gpu_max_clock = 800000;
-	if (!clock_table || !clqos_table || dt_info.gpu_dvfs_table_size.row < 2 ||
+	if (!fvmap_r8s_sweep_g3d_ready() ||
+	    !clock_table || !clqos_table || dt_info.gpu_dvfs_table_size.row < 2 ||
 	    dt_info.gpu_cl_pmqos_table_size.row < 2 ||
 	    (clock_table[0].clock != 832000 && clock_table[0].clock != R8S_SWEEP_G3D_KHZ) ||
 	    clqos_table[0].clock != clock_table[0].clock ||

@@ -110,7 +110,8 @@ static int r8s_sweep_g3d_enter(struct vclk *vclk)
 	unsigned long previous;
 	int ret;
 
-	if (!vclk || !vclk->lut || vclk->lut[0].rate != R8S_SWEEP_G3D_BASE_KHZ ||
+	if (!fvmap_r8s_sweep_g3d_ready() ||
+	    !vclk || !vclk->lut || vclk->lut[0].rate != R8S_SWEEP_G3D_BASE_KHZ ||
 	    vclk->max_freq != R8S_SWEEP_G3D_BASE_KHZ)
 		return -EINVAL;
 	if (READ_ONCE(r8s_g3d_override_active)) {
