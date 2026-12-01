@@ -173,6 +173,9 @@ dtc_cpp_flags  = -Wp,-MD,$(depfile).pre.tmp -nostdinc                    \
 ifeq ($(CONFIG_SEC_FACTORY),y)
 dtc_cpp_flags += -DCONFIG_SEC_FACTORY
 endif
+ifeq ($(CONFIG_MODEL_R8S),y)
+dtc_cpp_flags += -DCONFIG_MODEL_R8S
+endif
 
 # Useful for describing the dependency of composite objects
 # Usage:

@@ -29,6 +29,7 @@ cp out/System.map out/cos17-artifacts/System.map
 cp out/.config out/cos17-artifacts/kernel.config
 cp build/out/r8s/dtb.img out/cos17-artifacts/dtb.img
 cp build/out/r8s/dtbo.img out/cos17-artifacts/dtbo.img
+python3 cos17/verify-r8s-sweep-dtb.py out/cos17-artifacts/dtb.img
 git diff --binary 16df24ea7b48eb426fce2ff6b751585cc81a19a4 HEAD > out/cos17-artifacts/kernel-source.patch
 git -C KernelSU-Next diff --binary > out/cos17-artifacts/ksu-source.patch
 python3 cos17/verify.py manifest

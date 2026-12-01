@@ -139,27 +139,6 @@ restore_acpm:
 	return ret;
 }
 
-static int r8s_sweep_prime_set_rate(struct vclk *vclk)
-{
-	unsigned int id = GET_IDX(ACPM_DVFS_CPUCL2);
-	unsigned long previous;
-	int ret;
-
-	if (!vclk || vclk->max_freq != R8S_SWEEP_PRIME_KHZ)
-		return -EINVAL;
-	previous = exynos_acpm_get_rate(id);
-	if (previous < vclk->min_freq || previous > R8S_SWEEP_PRIME_KHZ)
-		return -EIO;
-	ret = exynos_acpm_set_rate(id, R8S_SWEEP_PRIME_KHZ);
-	if (ret)
-		return ret;
-	if (exynos_acpm_get_rate(id) != R8S_SWEEP_PRIME_KHZ) {
-		exynos_acpm_set_rate(id, previous);
-		return -EIO;
-	}
-	vclk->vrate = R8S_SWEEP_PRIME_KHZ;
-	return 0;
-}
 #endif
 
 static DEFINE_SPINLOCK(pmucal_cpu_lock);
@@ -196,8 +175,6 @@ int cal_dfs_set_rate(unsigned int id, unsigned long rate)
 
 	if (IS_ACPM_VCLK(id)) {
 #ifdef CONFIG_MODEL_R8S
-		if (id == ACPM_DVFS_CPUCL2 && rate == R8S_SWEEP_PRIME_KHZ)
-			return r8s_sweep_prime_set_rate(cmucal_get_node(id));
 		if (id == ACPM_DVFS_G3D) {
 			if (rate == R8S_SWEEP_G3D_KHZ)
 				return r8s_sweep_g3d_enter(cmucal_get_node(id));

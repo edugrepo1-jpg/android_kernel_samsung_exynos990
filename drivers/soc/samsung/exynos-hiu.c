@@ -19,14 +19,17 @@
 #include <linux/kthread.h>
 #include <linux/delay.h>
 #include <linux/debug-snapshot.h>
+#include <linux/jiffies.h>
 
 #include <soc/samsung/exynos-cpupm.h>
 #include <soc/samsung/cal-if.h>
+#include <soc/samsung/exynos9830-r8s-sweep.h>
 
 #include "exynos-hiu.h"
 #include "../../cpufreq/exynos-acme.h"
 
 static struct exynos_hiu_data *hiu_data;
+static bool r8s_sweep_hiu_failed;
 atomic_t hiu_normdvfs_req = ATOMIC_INIT(0);
 
 static void hiu_stats_create_table(struct cpufreq_policy *policy);
@@ -240,12 +243,15 @@ static void hiu_mailbox_err_handler(void)
 
 static bool check_hiu_req_freq_updated(unsigned int req_freq)
 {
-	unsigned int cur_level, cur_freq;
+	struct hiu_stats *stats = hiu_data->stats;
+	unsigned int cur_level;
 
 	cur_level = hiu_get_act_dvfs();
-	cur_freq = hiu_data->stats->freq_table[cur_level - hiu_data->level_offset];
+	if (!stats || cur_level < hiu_data->level_offset ||
+	    cur_level - hiu_data->level_offset >= stats->last_level)
+		return false;
 
-	return cur_freq == req_freq;
+	return stats->freq_table[cur_level - hiu_data->level_offset] == req_freq;
 }
 
 static bool check_hiu_normal_req_done(unsigned int req_freq)
@@ -261,7 +267,8 @@ static bool check_hiu_need_register_restore(void)
 
 static int request_dvfs_on_sr0(unsigned int req_freq)
 {
-	unsigned int val, level, budget;
+	unsigned int val;
+	int level, budget;
 
 	/* Get dvfs level */
 	level = hiu_get_freq_level(req_freq);
@@ -315,12 +322,16 @@ static void __exynos_hiu_update_data(struct cpufreq_policy *policy);
 int exynos_hiu_set_freq(unsigned int id, unsigned int req_freq)
 {
 	bool cpd_blocked_changed = false;
+	bool r8s_sweep = IS_ENABLED(CONFIG_MODEL_R8S) && req_freq == R8S_SWEEP_PRIME_KHZ;
+	unsigned long deadline;
 
 	if (unlikely(!hiu_data))
 		return -ENODEV;
 
 	if (!hiu_data->enabled)
 		return -ENODEV;
+	if (r8s_sweep && READ_ONCE(r8s_sweep_hiu_failed))
+		return -EIO;
 
 	if (check_hiu_need_register_restore())
 		__exynos_hiu_update_data(NULL);
@@ -352,12 +363,22 @@ int exynos_hiu_set_freq(unsigned int id, unsigned int req_freq)
 
 	dbg_snapshot_printk("HIU_enter:%u->%u\n", hiu_data->cur_freq, req_freq);
 	if (hiu_data->operation_mode == POLLING_MODE) {
+		deadline = jiffies + msecs_to_jiffies(100);
 		while (!check_hiu_normal_req_done(req_freq) &&
-			!check_hiu_mailbox_err_pending())
+			!check_hiu_mailbox_err_pending()) {
+			if ((r8s_sweep || READ_ONCE(r8s_sweep_hiu_failed)) &&
+			    time_after_eq(jiffies, deadline)) {
+				pr_warn_ratelimited("r8s Sweep: HIU did not reach %u kHz\n", req_freq);
+				clear_hiu_sr1_irq_pending();
+				goto fail_request_on_sr0;
+			}
 			usleep_range(POLL_PERIOD, 2 * POLL_PERIOD);
+		}
 
 		if (check_hiu_mailbox_err_pending()) {
 			hiu_mailbox_err_handler();
+			if (r8s_sweep || READ_ONCE(r8s_sweep_hiu_failed))
+				goto fail_request_on_sr0;
 			BUG_ON(1);
 		}
 
@@ -376,6 +397,8 @@ int exynos_hiu_set_freq(unsigned int id, unsigned int req_freq)
 	return 0;
 
 fail_request_on_sr0:
+	if (r8s_sweep)
+		WRITE_ONCE(r8s_sweep_hiu_failed, true);
 	if (cpd_blocked_changed) {
 		if (hiu_data->cpd_blocked)
 			enable_power_mode(cpumask_any(&hiu_data->cpus), POWERMODE_TYPE_CLUSTER);
@@ -692,6 +715,9 @@ static int hiu_dt_parsing(struct device_node *dn)
 
 	if (of_property_read_u32(dn, "boost-max", &hiu_data->boost_max))
 		hiu_data->boost_max = UINT_MAX;
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && val == R8S_SWEEP_PRIME_KHZ &&
+	    hiu_data->boost_max == 2730000)
+		hiu_data->boost_max = val;
 	hiu_data->boost_max = min(val, hiu_data->boost_max);
 	if (hiu_data->boost_max == UINT_MAX)
 		return -ENODEV;

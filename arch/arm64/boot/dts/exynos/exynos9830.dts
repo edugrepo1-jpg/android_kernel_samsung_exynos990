@@ -495,6 +495,9 @@
 			sse-mode = <AARCH64_MODE>;
 			      /* Vfreq  big(1)  Med(2)  Lit(3)  Mode*/
 			table = <
+#ifdef CONFIG_MODEL_R8S
+				3341000	3341000	2600000	2002000 0
+#endif
 				2730000	2730000	2600000	2002000 0
 				2623359	2626000	2600000	2002000 0
 				2519384	2522000	2600000	2002000 0
@@ -546,6 +549,9 @@
 			sse-mode = <AARCH32_MODE>;
 			      /* Vfreq    big      Lit  Mode */
 			table = <
+#ifdef CONFIG_MODEL_R8S
+				3341000	3341000	2600000	2002000 0
+#endif
 				2730000	2730000	2600000	2002000 0
 				2623359	2626000	2600000	2002000 0
 				2519384	2522000	2600000	2002000 0
@@ -597,6 +603,9 @@
 			sse-mode = <AARCH64_MODE>;
 			      /* Vfreq    big      Lit    Mode*/
 			table = <
+#ifdef CONFIG_MODEL_R8S
+				3341000	3341000	2600000	2002000 3
+#endif
 				2730000	2730000	2600000	2002000 3
 				2623359	2626000	2600000	2002000 3
 				2519384	2522000	2600000	2002000 3
@@ -647,6 +656,9 @@
 			ctrl-type = <PM_QOS_MIN_LIMIT>;
 			sse-mode = <AARCH32_MODE>;
 			table = <
+#ifdef CONFIG_MODEL_R8S
+				3341000	3341000	2600000	2002000 3
+#endif
 				2730000	2730000	2600000	2002000 3
 				2623359	2626000	2600000	2002000 3
 				2519384	2626000	2600000	2002000 3
@@ -819,7 +831,12 @@
 					dynamic-disable;
 
 						/* cpu     mif */
+#ifdef CONFIG_MODEL_R8S
+					table = < 2730000 2730000
+						2600000 2730000
+#else
 					table = < 2600000 2730000
+#endif
 						2504000 2730000
 						2400000 2535000
 						2314000 2535000
@@ -863,7 +880,11 @@
 			dm-type = <DM_CPU_CL2>;
 			need-awake;
 
+#ifdef CONFIG_MODEL_R8S
+			max-freq = <3341000>;
+#else
 			max-freq = <2730000>;
+#endif
 			min-freq = <546000>;
 
 			/* PM QoS Class ID*/
@@ -884,7 +905,15 @@
 					dynamic-disable;
 
 					/*  cpu     mif  */
+#ifdef CONFIG_MODEL_R8S
+					table = < 3360000 2730000
+						3250000 2730000
+						3172000 2730000
+						3094000 2730000
+						3016000 2730000
+#else
 					table = < 3016000 2730000
+#endif
 						2834000 2730000
 						2730000 2730000
 						2626000 2730000
@@ -930,7 +959,11 @@
 		compatible = "samsung,exynos-hiu";
 		interrupts = <GIC_SPI INTREQ__CPUCL2_GCUIRQ IRQ_TYPE_LEVEL_HIGH>;
 		boost-threshold = <2002000>;
+#ifdef CONFIG_MODEL_R8S
+		boost-max = <3360000>;
+#else
 		boost-max = <2730000>;
+#endif
 		cal-id = <ACPM_DVFS_CPUCL2>;
 		sw-pbl = <0xff>;
 		bl1-inc = <0>;

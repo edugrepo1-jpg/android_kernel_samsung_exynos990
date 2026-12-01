@@ -665,7 +665,7 @@ static void r8s_sweep_prime_fvmap(void __iomem *sram, struct vclk *vclk,
 					  (R8S_SWEEP_PRIME_NATIVE_KHZ - next_rate)) : 250U;
 	estimated_uv = base_uv + 50000 + slope *
 		       (R8S_SWEEP_PRIME_KHZ - R8S_SWEEP_PRIME_NATIVE_KHZ) / 1000;
-	estimated_uv = min(max_uv, roundup(estimated_uv, 10000U));
+	estimated_uv = min(max_uv, roundup(estimated_uv, (u32)STEP_UV));
 
 	writel(estimated_uv, &rows[0].volt);
 	writel(target_pms, &pll->pms[0]);
