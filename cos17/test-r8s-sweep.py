@@ -21,9 +21,13 @@ header = '''
 #include <errno.h>
 
 #define IS_ENABLED(option) 1
+#define CONFIG_MODEL_R8S 1
 #define ARRAY_SIZE(values) (sizeof(values) / sizeof((values)[0]))
 #define GPU_LOG(...) ((void)0)
 #define READ_ONCE(value) (value)
+#define WRITE_ONCE(value, new_value) ((value) = (new_value))
+#define pr_warn_ratelimited(...) ((void)0)
+#define pr_warn_once(...) ((void)0)
 
 typedef uint32_t u32;
 struct dvfs_rate_volt { unsigned long rate; unsigned int volt; };
@@ -37,6 +41,7 @@ static struct {
     int gpu_max_clock;
 } dt_info = {{4}, {2}, 10, 800000};
 static struct { int max_lock, min_lock, cur_clock; } clk_info;
+static bool sweep_gpu_timeout;
 static unsigned int cal_max = 897000, cal_volt = 737500, cal_levels = 4;
 static bool dvfs = true, tmu = true;
 static bool gpex_dvfs_get_status(void) { return dvfs; }
@@ -99,7 +104,70 @@ int main(void)
     assert(r8s_pms_khz((514U << 16) | (4U << 8)) == 3341000U);
     assert(r8s_pms_khz((184U << 16) | (4U << 8)) == 1196000U);
     assert(r8s_pms_khz(0) == 0);
-    puts("PASS: r8s Sweep defaults, TMU priority, PLL switch and native rollback");
+    verify_gpu_timeout();
+    puts("PASS: r8s Sweep defaults, TMU priority, PLL switch and timeout recovery");
+}
+'''
+
+mmu_fixture = '''
+typedef uint64_t ktime_t;
+struct kbase_device { int unused; };
+#define MMU_AS_REG(as_nr, reg) (as_nr)
+#define AS_STATUS_AS_ACTIVE 1
+#define R8S_MMU_READY_TIMEOUT_US 10000
+#define dev_err_ratelimited(...) ((void)0)
+static ktime_t now;
+static unsigned int active_reads, reads;
+static void cpu_relax(void) {}
+static ktime_t ktime_get(void) { return now; }
+static ktime_t ktime_add_us(ktime_t start, uint64_t us) { return start + us; }
+static bool ktime_before(ktime_t start, ktime_t end) { return start < end; }
+static u32 kbase_reg_read(struct kbase_device *kbdev, unsigned int as_nr)
+{
+    (void)kbdev;
+    assert(as_nr == 2);
+    now += 1000;
+    return reads++ < active_reads;
+}
+static int clock_requests;
+static int gpex_clock_set(int target)
+{
+    clock_requests++;
+    clk_info.cur_clock = gpu_check_target_clock(target);
+    return 0;
+}
+'''
+
+mmu_cases = '''
+static void verify_gpu_timeout(void)
+{
+    struct kbase_device kbdev = {0};
+
+    tmu = true;
+    dvfs = true;
+    clk_info.max_lock = 0;
+    clk_info.cur_clock = 800000;
+    active_reads = 1000;
+    assert(wait_ready(&kbdev, 2) == -ETIMEDOUT);
+    assert(reads == 10 && !sweep_gpu_timeout);
+    gpex_clock_restore_safe_rate();
+    assert(clock_requests == 0);
+
+    reads = 0;
+    clk_info.cur_clock = 1196000;
+    active_reads = 2;
+    assert(!wait_ready(&kbdev, 2) && reads == 3);
+    assert(!sweep_gpu_timeout && gpu_check_target_clock(1196000) == 1196000);
+
+    active_reads = 1000;
+    assert(wait_ready(&kbdev, 2) == -ETIMEDOUT);
+    assert(sweep_gpu_timeout && gpu_check_target_clock(1196000) == 800000);
+    clk_info.max_lock = 702000;
+    gpex_clock_restore_safe_rate();
+    gpex_clock_restore_safe_rate();
+    assert(clock_requests == 1 && clk_info.cur_clock == 702000);
+    clk_info.max_lock = 0;
+    assert(gpu_check_target_clock(1196000) == 800000);
 }
 '''
 
@@ -168,7 +236,14 @@ with TemporaryDirectory(prefix='r8s-sweep-') as directory:
     test.write_text('\n'.join([
         Path('include/soc/samsung/exynos9830-r8s-sweep.h').read_text(), header,
         function(GPU / 'backend/gpexbe_devicetree.c', 'static void r8s_sweep_gpu_table(void)'),
+        function(GPU / 'frontend/gpex_clock.c', 'int gpex_clock_get_max_lock(void)'),
         function(GPU / 'frontend/gpex_clock.c', 'static int gpu_check_target_clock(int clock)'),
+        mmu_fixture,
+        function(GPU / 'frontend/gpex_clock.c', 'void gpex_clock_note_gpu_timeout(void)'),
+        function(GPU / 'frontend/gpex_clock.c', 'void gpex_clock_restore_safe_rate(void)'),
+        function('drivers/gpu/arm/bv_r38p1/mmu/mali_kbase_mmu_hw_direct.c',
+                 'static int wait_ready(struct kbase_device *kbdev,\n\t\tunsigned int as_nr)'),
+        mmu_cases,
         function('drivers/soc/samsung/cal-if/fvmap.c', 'static unsigned long r8s_pms_khz(u32 pms)'),
         pll_fixture,
         function('drivers/soc/samsung/cal-if/cal-if.c',

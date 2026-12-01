@@ -28,6 +28,12 @@
 #include <tl/mali_kbase_tracepoints.h>
 #include <linux/delay.h>
 
+#ifdef CONFIG_MODEL_R8S
+#include <gpex_clock.h>
+#include <linux/ktime.h>
+#define R8S_MMU_READY_TIMEOUT_US 10000
+#endif
+
 
 /**
  * lock_region() - Generate lockaddr to lock memory region in MMU
@@ -132,6 +138,21 @@ static int lock_region(struct kbase_gpu_props const *gpu_props, u64 *lockaddr,
 static int wait_ready(struct kbase_device *kbdev,
 		unsigned int as_nr)
 {
+#ifdef CONFIG_MODEL_R8S
+	ktime_t deadline = ktime_add_us(ktime_get(), R8S_MMU_READY_TIMEOUT_US);
+
+	/* Callers can hold hwaccess_lock with IRQs disabled during this poll. */
+	do {
+		if (!(kbase_reg_read(kbdev, MMU_AS_REG(as_nr, AS_STATUS)) &
+		      AS_STATUS_AS_ACTIVE))
+			return 0;
+		cpu_relax();
+	} while (ktime_before(ktime_get(), deadline));
+
+	gpex_clock_note_gpu_timeout();
+	dev_err_ratelimited(kbdev->dev, "AS_ACTIVE timed out for AS %u\n", as_nr);
+	return -ETIMEDOUT;
+#else
 	u32 max_loops = KBASE_AS_INACTIVE_MAX_LOOPS;
 
 	/* Wait for the MMU status to indicate there is no active command. */
@@ -149,6 +170,7 @@ static int wait_ready(struct kbase_device *kbdev,
 	}
 
 	return 0;
+#endif
 }
 
 static int write_cmd(struct kbase_device *kbdev, int as_nr, u32 cmd)

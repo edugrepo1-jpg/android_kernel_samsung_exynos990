@@ -38,6 +38,7 @@
 #define CPU_MAX INT_MAX
 
 static struct _clock_info clk_info;
+static bool sweep_gpu_timeout;
 
 int gpex_clock_get_boot_clock(void)
 {
@@ -61,7 +62,13 @@ int gpex_clock_get_cur_clock(void)
 }
 int gpex_clock_get_max_lock(void)
 {
-	return clk_info.max_lock;
+	int max_lock = READ_ONCE(clk_info.max_lock);
+
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && READ_ONCE(sweep_gpu_timeout)) {
+		if (max_lock <= 0 || max_lock > R8S_SWEEP_G3D_RECOVERY_KHZ)
+			return R8S_SWEEP_G3D_RECOVERY_KHZ;
+	}
+	return max_lock;
 }
 int gpex_clock_get_min_lock(void)
 {
@@ -335,12 +342,12 @@ static int gpu_check_target_clock(int clock)
 	    ((target_clock < clk_info.min_lock) || (clk_info.cur_clock < clk_info.min_lock)))
 		target_clock = clk_info.min_lock;
 
-	max_lock = READ_ONCE(clk_info.max_lock);
+	max_lock = gpex_clock_get_max_lock();
 	if (max_lock > 0 && target_clock > max_lock)
 		target_clock = max_lock;
 	if (IS_ENABLED(CONFIG_MODEL_R8S) && target_clock == R8S_SWEEP_G3D_KHZ &&
 	    !gpex_thermal_is_enabled())
-		return 800000;
+		return R8S_SWEEP_G3D_RECOVERY_KHZ;
 
 	/* TODO: I don't think this required as it is set in gpex_dvfs_set_clock_callback */
 	//gpex_dvfs_set_step(gpex_clock_get_table_idx(target_clock));
@@ -449,10 +456,33 @@ int gpex_clock_set(int clk)
 }
 
 #ifdef CONFIG_MODEL_R8S
+void gpex_clock_note_gpu_timeout(void)
+{
+	if (READ_ONCE(clk_info.cur_clock) == R8S_SWEEP_G3D_KHZ)
+		WRITE_ONCE(sweep_gpu_timeout, true);
+}
+
+void gpex_clock_restore_safe_rate(void)
+{
+	int ret;
+
+	if (!READ_ONCE(sweep_gpu_timeout) ||
+	    READ_ONCE(clk_info.cur_clock) <= R8S_SWEEP_G3D_RECOVERY_KHZ)
+		return;
+
+	ret = gpex_clock_set(R8S_SWEEP_G3D_RECOVERY_KHZ);
+	if (!ret && READ_ONCE(clk_info.cur_clock) > R8S_SWEEP_G3D_RECOVERY_KHZ)
+		ret = -EAGAIN;
+	if (ret)
+		pr_warn_ratelimited("r8s Sweep: GPU clock recovery failed (%d)\n", ret);
+	else
+		pr_warn_once("r8s Sweep: GPU timed out; using native clocks until reboot\n");
+}
+
 int gpex_clock_prepare_ifpo_off(void)
 {
-	int target = 800000;
-	int max_lock = READ_ONCE(clk_info.max_lock);
+	int target = R8S_SWEEP_G3D_RECOVERY_KHZ;
+	int max_lock = gpex_clock_get_max_lock();
 	int ret;
 
 	gpex_pm_lock();

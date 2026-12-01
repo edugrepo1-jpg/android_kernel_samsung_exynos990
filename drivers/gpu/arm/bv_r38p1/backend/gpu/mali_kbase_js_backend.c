@@ -28,6 +28,9 @@
 #include <mali_kbase_reset_gpu.h>
 #include <backend/gpu/mali_kbase_jm_internal.h>
 #include <backend/gpu/mali_kbase_js_internal.h>
+#ifdef CONFIG_MODEL_R8S
+#include <gpex_clock.h>
+#endif
 
 #if !MALI_USE_CSF
 /*
@@ -256,6 +259,9 @@ static enum hrtimer_restart timer_callback(struct hrtimer *timer)
 	}
 	if (reset_needed) {
 		dev_err(kbdev->dev, "JS: Job has been on the GPU for too long (JS_RESET_TICKS_SS/DUMPING timeout hit). Issuing GPU soft-reset to resolve.");
+#ifdef CONFIG_MODEL_R8S
+		gpex_clock_note_gpu_timeout();
+#endif
 
 		if (kbase_prepare_to_reset_gpu_locked(kbdev, RESET_FLAGS_NONE))
 			kbase_reset_gpu_locked(kbdev);

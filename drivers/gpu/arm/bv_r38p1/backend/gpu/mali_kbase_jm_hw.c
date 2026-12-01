@@ -40,6 +40,9 @@
 #include <backend/gpu/mali_kbase_jm_internal.h>
 #include <mali_kbase_regs_history_debugfs.h>
 #include <mali_exynos_kbase_entrypoint.h>
+#ifdef CONFIG_MODEL_R8S
+#include <gpex_clock.h>
+#endif
 
 static void kbasep_try_reset_gpu_early_locked(struct kbase_device *kbdev);
 static u64 kbasep_apply_limited_core_mask(const struct kbase_device *kbdev,
@@ -1133,6 +1136,11 @@ static void kbasep_reset_timeout_worker(struct work_struct *data)
 
 	/* The flush has completed so reset the active indicator */
 	kbdev->irq_reset_flush = false;
+
+#ifdef CONFIG_MODEL_R8S
+	/* Return to a native clock before sending the GPU reset command. */
+	gpex_clock_restore_safe_rate();
+#endif
 
 	if (kbase_hw_has_issue(kbdev, BASE_HW_ISSUE_TMIX_8463)) {
 		/* Ensure that L2 is not transitioning when we send the reset
