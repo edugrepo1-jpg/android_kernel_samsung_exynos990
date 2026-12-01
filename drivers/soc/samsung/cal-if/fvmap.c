@@ -608,11 +608,16 @@ static const struct attribute_group asv_g_spec_grp = {
 #endif /* CONFIG_SEC_FACTORY */
 
 #if defined(CONFIG_MODEL_R8S)
-static bool r8s_sweep_g3d_voltage_ready;
+static struct rate_volt __iomem *r8s_sweep_g3d_row;
+static u32 r8s_sweep_g3d_planned_uv;
 
 bool fvmap_r8s_sweep_g3d_ready(void)
 {
-	return READ_ONCE(r8s_sweep_g3d_voltage_ready);
+	/* Pair with publication of the planned voltage at FVMAP initialization. */
+	struct rate_volt __iomem *row = smp_load_acquire(&r8s_sweep_g3d_row);
+
+	return row && readl(&row->rate) == R8S_SWEEP_G3D_BASE_KHZ &&
+	       readl(&row->volt) == r8s_sweep_g3d_planned_uv;
 }
 
 static u32 r8s_sweep_g3d_voltage(u32 base_khz, u32 base_uv, u32 next_khz, u32 next_uv)
@@ -661,7 +666,9 @@ static void r8s_sweep_g3d_fvmap(void __iomem *sram, struct vclk *vclk,
 		return;
 	}
 
-	WRITE_ONCE(r8s_sweep_g3d_voltage_ready, true);
+	r8s_sweep_g3d_planned_uv = target_uv;
+	/* Publish the expected voltage before readers can inspect the row. */
+	smp_store_release(&r8s_sweep_g3d_row, rows);
 	pr_info("r8s Sweep: G3D firmware level %u kHz, voltage %u -> %u uV\n",
 		base_khz, base_uv, target_uv);
 }

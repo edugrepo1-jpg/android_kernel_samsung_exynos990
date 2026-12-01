@@ -121,11 +121,15 @@ fvmap_fixture = '''
 #define __iomem
 #define STEP_UV 6250
 #define FVMAP_SIZE 8192
+#define smp_load_acquire(ptr) (*(ptr))
+#define smp_store_release(ptr, value) (*(ptr) = (value))
 struct rate_volt { u32 rate, volt; };
 struct lut_entry { u32 rate; };
 struct vclk { struct lut_entry *lut; unsigned int num_rates; };
 struct fvmap_header { unsigned int num_of_lv, num_of_pll, o_ratevolt; };
-static bool r8s_sweep_g3d_voltage_ready, reject_write;
+static struct rate_volt *r8s_sweep_g3d_row;
+static u32 r8s_sweep_g3d_planned_uv;
+static bool reject_write;
 static u32 readl(u32 *addr) { return *addr; }
 static void writel(u32 value, u32 *addr)
 {
@@ -137,7 +141,7 @@ static void writel(u32 value, u32 *addr)
 fvmap_cases = '''
 static void verify_g3d_fvmap(void)
 {
-    struct rate_volt rows[] = {{897000, 737500}, {832000, 725000}};
+    static struct rate_volt rows[] = {{897000, 737500}, {832000, 725000}};
     struct lut_entry lut[] = {{897000}, {832000}};
     struct vclk vclk = {lut, 2};
     struct fvmap_header header = {2, 1, 0};
@@ -160,6 +164,10 @@ static void verify_g3d_fvmap(void)
     assert(fvmap_r8s_sweep_g3d_ready());
     assert(rows[0].rate == 897000 && rows[0].volt == 850000);
     assert(rows[1].rate == 832000 && rows[1].volt == 725000);
+    rows[0].volt = 737500;
+    assert(!fvmap_r8s_sweep_g3d_ready());
+    rows[0].volt = 850000;
+    assert(fvmap_r8s_sweep_g3d_ready());
 }
 '''
 
@@ -416,6 +424,7 @@ with TemporaryDirectory(prefix='r8s-sweep-') as directory:
         function(GPU / 'frontend/gpex_clock.c', 'static int gpu_check_target_clock(int clock)'),
         mmu_fixture,
         function(GPU / 'frontend/gpex_clock.c', 'bool gpex_clock_note_gpu_fault(void)'),
+        function(GPU / 'frontend/gpex_clock.c', 'static bool gpex_clock_native_rate_confirmed(int ceiling)'),
         function(GPU / 'frontend/gpex_clock.c', 'void gpex_clock_restore_safe_rate(void)'),
         function(GPU / 'frontend/gpex_clock.c', 'int gpex_clock_set_suspend_rate(int clock)'),
         function(GPU / 'frontend/gpex_clock.c', 'void gpex_clock_runtime_resume(void)'),

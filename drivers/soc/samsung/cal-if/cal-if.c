@@ -126,6 +126,11 @@ static int r8s_sweep_g3d_enter(struct vclk *vclk)
 	if (ret)
 		return ret;
 
+	if (!fvmap_r8s_sweep_g3d_ready()) {
+		ret = -EIO;
+		goto restore_acpm;
+	}
+
 	native->rate = R8S_SWEEP_G3D_BASE_KHZ * 1000UL;
 	ret = ra_get_integer_pll(PLL_G3D, native);
 	if (ret || ra_recalc_rate(CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK) != native->rate) {

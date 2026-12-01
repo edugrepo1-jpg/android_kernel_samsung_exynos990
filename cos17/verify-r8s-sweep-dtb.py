@@ -1,7 +1,9 @@
-"""Verify DT properties shared with the 2026-11-27 Sweep reference image."""
+# SPDX-License-Identifier: GPL-2.0
+"""Verify the base DTB and DVFS configuration against the 2026-11-27 Sweep image."""
 from hashlib import sha256
 from pathlib import Path
 from struct import unpack_from
+import re
 import sys
 
 
@@ -49,6 +51,11 @@ REFERENCE = {
     '/cpufreq': (99, 'bec93b69bcd0233fc7d72a1c6057d0c76d46a0ad2efa29db220d98b0687e1be1'),
     '/exynos-hiu': (12, '6e29d6b7db14a000831093cee09d0d0994b44bf20ee14a1c058703f88b845e23'),
 }
+BASE_DTB = (11737, '3ffa1cb754e20e7c387f381fd8008a6700261c871de50dccde89201e0ee86926')
+CLOCK_CONFIG = (112, '67363644e23cf73cd7555ef67e6ab0f2e3cf466276dfea882c6ac90dd2fcadbf')
+CLOCK_OPTIONS = re.compile(
+    r'^(?:# )?CONFIG_(?:THERMAL|\w*TMU|\w*HIU|\w*ACPM|CPU_FREQ|MALI|\w*ENERGYSTEP|SCHED_EMS|DEVFREQ)'
+)
 
 
 def digest(properties, prefix):
@@ -64,3 +71,15 @@ if __name__ == '__main__':
         if observed != reference:
             raise ValueError(f'{prefix} differs from the Sweep reference: {observed}')
     print('PASS: Sweep thermal, Mali, CPUFreq/UFC and HIU DT properties')
+    observed = digest(data, '')
+    if observed != BASE_DTB:
+        raise ValueError(f'Base DTB differs from the Sweep reference: {observed}')
+    print(f'PASS: all {observed[0]} base DTB properties match Sweep')
+
+    if len(sys.argv) == 3:
+        lines = sorted(line for line in Path(sys.argv[2]).read_text().splitlines()
+                       if CLOCK_OPTIONS.match(line))
+        observed = len(lines), sha256('\n'.join(lines).encode()).hexdigest()
+        if observed != CLOCK_CONFIG:
+            raise ValueError(f'DVFS or thermal configuration differs from Sweep: {observed}')
+        print(f'PASS: all {observed[0]} DVFS and thermal configuration entries match Sweep')

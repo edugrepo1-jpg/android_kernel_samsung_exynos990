@@ -480,18 +480,31 @@ bool gpex_clock_note_gpu_fault(void)
 	return true;
 }
 
+static bool gpex_clock_native_rate_confirmed(int ceiling)
+{
+	int clock = 0;
+
+	gpex_pm_lock();
+	if (gpex_pm_get_status(false) && !cal_r8s_sweep_g3d_active())
+		clock = cal_r8s_g3d_rate_khz();
+	gpex_pm_unlock();
+
+	return clock > 0 && clock <= ceiling;
+}
+
 void gpex_clock_restore_safe_rate(void)
 {
-	int ret;
+	int ceiling, ret;
 
-	if (!READ_ONCE(sweep_gpu_fault) ||
-	    (!cal_r8s_sweep_g3d_active() &&
-	     READ_ONCE(clk_info.cur_clock) <= R8S_SWEEP_G3D_RECOVERY_KHZ))
+	if (!READ_ONCE(sweep_gpu_fault))
 		return;
 
-	ret = gpex_clock_set(R8S_SWEEP_G3D_RECOVERY_KHZ);
-	if (!ret && (cal_r8s_sweep_g3d_active() ||
-	     READ_ONCE(clk_info.cur_clock) > R8S_SWEEP_G3D_RECOVERY_KHZ))
+	ceiling = gpex_clock_get_max_lock();
+	if (gpex_clock_native_rate_confirmed(ceiling))
+		return;
+
+	ret = gpex_clock_set(ceiling);
+	if (!ret && !gpex_clock_native_rate_confirmed(gpex_clock_get_max_lock()))
 		ret = -EAGAIN;
 	if (ret)
 		pr_warn_ratelimited("r8s Sweep: GPU clock recovery failed (%d)\n", ret);
