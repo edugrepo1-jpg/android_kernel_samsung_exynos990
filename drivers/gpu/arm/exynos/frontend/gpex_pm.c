@@ -47,6 +47,10 @@
 
 #include <gpexwa_wakeup_clock.h>
 
+#if defined(CONFIG_MODEL_R8S) && defined(CONFIG_MALI_DDK_VALHALL_R38P1)
+#include <mali_kbase_reset_gpu.h>
+#endif
+
 #if IS_ENABLED(CONFIG_MALI_EXYNOS_SECURE_RENDERING_ARM) && IS_ENABLED(CONFIG_SOC_S5E8825)
 #include <soc/samsung/exynos-smc.h>
 #endif
@@ -374,6 +378,14 @@ int gpex_pm_runtime_off_prepare(struct device *dev)
 		gpex_dvfs_start();
 		return -EBUSY;
 	}
+#if defined(CONFIG_MALI_DDK_VALHALL_R38P1) && !MALI_USE_CSF
+	/* A fault IRQ may have queued recovery during the clock change. */
+	if (kbase_reset_gpu_is_active(dev_get_drvdata(dev))) {
+		gpex_clock_runtime_resume();
+		gpex_dvfs_start();
+		return -EBUSY;
+	}
+#endif
 #else
 	gpex_clock_prepare_runtime_off();
 	gpexwa_wakeup_clock_set();

@@ -237,6 +237,9 @@ static struct {
 static struct { bool power_status; } pm = {true};
 struct device { int unused; };
 static int starts, stops, secure_off;
+static bool reset_pending;
+static struct device *dev_get_drvdata(struct device *dev) { return dev; }
+static bool kbase_reset_gpu_is_active(struct device *dev) { return dev && reset_pending; }
 static void gpex_ifpo_power_up(void) {}
 static void gpex_tsg_reset_count(int count) { assert(!count); }
 static int gpex_clock_get_cur_clock(void) { return clk_info.cur_clock; }
@@ -275,8 +278,14 @@ static void verify_runtime_off(void)
     assert(pm.power_status && !runtime_suspending && !secure_off);
 
     clock_write_fails = false;
+    reset_pending = true;
+    assert(gpex_pm_runtime_off_prepare(&dev) == -EBUSY);
+    assert(pm.power_status && !runtime_suspending && !secure_off);
+    assert(starts == 3 && stops == 2 && dvfs.timer_active);
+
+    reset_pending = false;
     assert(!gpex_pm_runtime_off_prepare(&dev));
-    assert(stops == 2 && !dvfs.timer_active && secure_off == 1);
+    assert(stops == 3 && !dvfs.timer_active && secure_off == 1);
     assert(!pm.power_status && runtime_suspending && clk_info.cur_clock == 377000);
 }
 '''
@@ -354,7 +363,7 @@ with TemporaryDirectory(prefix='r8s-sweep-') as directory:
         function('drivers/gpu/arm/bv_r38p1/mmu/mali_kbase_mmu_hw_direct.c',
                  'static int wait_ready(struct kbase_device *kbdev,\n\t\tunsigned int as_nr)'),
         mmu_cases,
-        pm_fixture, '#define CONFIG_MALI_EXYNOS_CLOCK 1',
+        pm_fixture, '#define CONFIG_MALI_EXYNOS_CLOCK 1\n#define CONFIG_MALI_DDK_VALHALL_R38P1 1',
         function(GPU / 'frontend/gpex_dvfs.c', 'static void gpu_dvfs_timer_control(bool timer_state)'),
         function(GPU / 'frontend/gpex_dvfs.c', 'void gpex_dvfs_start(void)'),
         function(GPU / 'frontend/gpex_dvfs.c', 'void gpex_dvfs_stop(void)'),
