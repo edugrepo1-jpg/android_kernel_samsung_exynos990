@@ -71,6 +71,13 @@ void gpex_clock_term(void);
  */
 int gpex_clock_prepare_runtime_off(void);
 
+#if defined(CONFIG_MODEL_R8S) && defined(CONFIG_MALI_EXYNOS_CLOCK)
+/* Called with the GPU clock mutex held. */
+int gpex_clock_prepare_ifpo_off(void);
+#else
+static inline int gpex_clock_prepare_ifpo_off(void) { return 0; }
+#endif
+
 /*************************************
  * SETTERS
  ************************************/

@@ -23,6 +23,7 @@ header = '''
 #define IS_ENABLED(option) 1
 #define ARRAY_SIZE(values) (sizeof(values) / sizeof((values)[0]))
 #define GPU_LOG(...) ((void)0)
+#define READ_ONCE(value) (value)
 
 typedef uint32_t u32;
 struct dvfs_rate_volt { unsigned long rate; unsigned int volt; };
@@ -37,8 +38,9 @@ static struct {
 } dt_info = {{4}, {2}, 10, 800000};
 static struct { int max_lock, min_lock, cur_clock; } clk_info;
 static unsigned int cal_max = 897000, cal_volt = 737500, cal_levels = 4;
-static bool dvfs = true;
+static bool dvfs = true, tmu = true;
 static bool gpex_dvfs_get_status(void) { return dvfs; }
+static bool gpex_thermal_is_enabled(void) { return tmu; }
 static bool gpex_pm_get_power_status(void) { return true; }
 static unsigned int cal_dfs_get_max_freq(unsigned int id)
 {
@@ -68,6 +70,7 @@ static int gpex_clock_get_table_idx(int clock)
 cases = '''
 int main(void)
 {
+    verify_pll_switch();
     cal_max = 832000;
     r8s_sweep_gpu_table();
     assert(dt_info.gpu_max_clock == 800000 && clocks[0].clock == 832000);
@@ -87,11 +90,75 @@ int main(void)
     clk_info.min_lock = 1196000;
     clk_info.max_lock = 702000;
     assert(gpu_check_target_clock(1196000) == 702000);
+    dvfs = false;
+    assert(gpu_check_target_clock(1196000) == 702000);
+    clk_info.max_lock = 0;
+    tmu = false;
+    assert(gpu_check_target_clock(1196000) == 800000);
     assert(gpu_check_target_clock(897000) == -EINVAL);
     assert(r8s_pms_khz((514U << 16) | (4U << 8)) == 3341000U);
     assert(r8s_pms_khz((184U << 16) | (4U << 8)) == 1196000U);
     assert(r8s_pms_khz(0) == 0);
-    puts("PASS: r8s Sweep defaults, verified ASV input, TMU priority and PLL encodings");
+    puts("PASS: r8s Sweep defaults, TMU priority, PLL switch and native rollback");
+}
+'''
+
+pll_fixture = '''
+enum { PLL_G3D, MUX_CLKCMU_G3D_SWITCH_USER, MUX_CLK_G3D_BUSD,
+       CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK };
+struct cmucal_pll_table { unsigned long rate; unsigned short pdiv, mdiv, sdiv; };
+static struct cmucal_pll_table hardware = {897000000, 13, 897, 1};
+static bool pll_write_fails, mux_readback_fails;
+static int mux, writes;
+
+#define min(a, b) ((a) < (b) ? (a) : (b))
+
+static unsigned long ra_recalc_rate(unsigned int id)
+{
+    if (id == MUX_CLKCMU_G3D_SWITCH_USER) return 400000000;
+    if (id == CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK && mux) return 400000000;
+    return hardware.rate;
+}
+static int ra_set_value(unsigned int id, unsigned int value)
+{
+    assert(id == MUX_CLK_G3D_BUSD);
+    mux = value;
+    return 0;
+}
+static unsigned long ra_get_value(unsigned int id)
+{
+    assert(id == MUX_CLK_G3D_BUSD);
+    return mux_readback_fails ? 0 : mux;
+}
+static int ra_set_integer_pll(unsigned int id, struct cmucal_pll_table *config)
+{
+    assert(id == PLL_G3D && mux == 1);
+    writes++;
+    if (pll_write_fails && config->rate == 1196000000) return -EIO;
+    hardware = *config;
+    return 0;
+}
+'''
+
+pll_cases = '''
+static void verify_pll_switch(void)
+{
+    struct cmucal_pll_table native = hardware;
+    struct cmucal_pll_table sweep = {1196000000, 4, 184, 0};
+
+    pll_write_fails = true;
+    assert(r8s_sweep_g3d_switch_pll(&sweep, &native) == -EIO);
+    assert(writes == 2 && !mux && hardware.rate == native.rate);
+    assert(hardware.pdiv == native.pdiv && hardware.mdiv == native.mdiv);
+    pll_write_fails = false;
+    mux_readback_fails = true;
+    assert(r8s_sweep_g3d_switch_pll(&sweep, &native) == -EIO && writes == 2);
+    mux_readback_fails = false;
+    assert(!r8s_sweep_g3d_switch_pll(&sweep, &native));
+    assert(hardware.rate == sweep.rate && !mux);
+    assert(!r8s_sweep_g3d_switch_pll(&native, &native));
+    assert(hardware.rate == native.rate && !mux);
+    assert(hardware.pdiv == native.pdiv && hardware.mdiv == native.mdiv);
 }
 '''
 
@@ -103,6 +170,13 @@ with TemporaryDirectory(prefix='r8s-sweep-') as directory:
         function(GPU / 'backend/gpexbe_devicetree.c', 'static void r8s_sweep_gpu_table(void)'),
         function(GPU / 'frontend/gpex_clock.c', 'static int gpu_check_target_clock(int clock)'),
         function('drivers/soc/samsung/cal-if/fvmap.c', 'static unsigned long r8s_pms_khz(u32 pms)'),
+        pll_fixture,
+        function('drivers/soc/samsung/cal-if/cal-if.c',
+                 'static int r8s_sweep_g3d_write_pll(struct cmucal_pll_table *pll)'),
+        function('drivers/soc/samsung/cal-if/cal-if.c',
+                 'static int r8s_sweep_g3d_switch_pll(struct cmucal_pll_table *target,\n'
+                 '\t\t\t\t   struct cmucal_pll_table *fallback)'),
+        pll_cases,
         cases,
     ]))
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',

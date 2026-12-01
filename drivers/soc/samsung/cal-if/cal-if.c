@@ -32,93 +32,111 @@
 #include <soc/samsung/exynos9830-r8s-sweep.h>
 #include "exynos9830/cmucal-node.h"
 
-static unsigned long r8s_g3d_native_pll_hz;
+static struct cmucal_pll_table r8s_g3d_native_pll;
+static struct cmucal_pll_table r8s_g3d_sweep_pll =
+	PLL_RATE_MPS(1196000000, 184, 4, 0);
+static bool r8s_g3d_override_active;
 
-static int r8s_sweep_g3d_switch_pll(unsigned long target, unsigned long rollback)
+static int r8s_sweep_g3d_write_pll(struct cmucal_pll_table *pll)
 {
-	unsigned long switch_rate;
-	int ret, mux_ret;
+	int ret;
 
-	/* Keep the G3D clock supplied while CAL reprograms the PLL. */
-	switch_rate = ra_recalc_rate(MUX_CLKCMU_G3D_SWITCH_USER);
-	if (!switch_rate || switch_rate > rollback || ra_get_value(MUX_CLK_G3D_BUSD))
+	ret = ra_set_integer_pll(PLL_G3D, pll);
+	if (!ret && ra_recalc_rate(PLL_G3D) != pll->rate)
+		return -EIO;
+	return ret;
+}
+
+static int r8s_sweep_g3d_switch_pll(struct cmucal_pll_table *target,
+				   struct cmucal_pll_table *fallback)
+{
+	unsigned long safe_rate = ra_recalc_rate(MUX_CLKCMU_G3D_SWITCH_USER);
+	int ret;
+
+	/* Keep the GPU supplied and leave the temporary mux only on a locked PLL. */
+	if (!safe_rate || safe_rate > min(target->rate, fallback->rate))
 		return -EIO;
 	ret = ra_set_value(MUX_CLK_G3D_BUSD, 1);
-	if (ret)
-		return ret;
+	if (ret || ra_get_value(MUX_CLK_G3D_BUSD) != 1)
+		return ret ? ret : -EIO;
 
-	ret = vclk_set_rate(PLL_G3D, target);
-	if (!ret && ra_recalc_rate(PLL_G3D) != target)
-		ret = -EIO;
-	if (ret && vclk_set_rate(PLL_G3D, rollback))
-		return ret;
+	ret = r8s_sweep_g3d_write_pll(target);
+	if (!ret) {
+		ret = ra_set_value(MUX_CLK_G3D_BUSD, 0);
+		if (!ret &&
+		    ra_recalc_rate(CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK) == target->rate)
+			return 0;
+		ret = ret ? ret : -EIO;
+		if (ra_set_value(MUX_CLK_G3D_BUSD, 1))
+			return ret;
+	}
 
-	mux_ret = ra_set_value(MUX_CLK_G3D_BUSD, 0);
-	if (!ret && mux_ret && !vclk_set_rate(PLL_G3D, rollback))
+	if (!r8s_sweep_g3d_write_pll(fallback))
 		ra_set_value(MUX_CLK_G3D_BUSD, 0);
-	return ret ? ret : mux_ret;
+	return ret;
+}
+
+static int r8s_sweep_g3d_leave(void)
+{
+	struct cmucal_pll_table *native = &r8s_g3d_native_pll;
+	int ret;
+
+	if (!READ_ONCE(r8s_g3d_override_active))
+		return 0;
+
+	ret = r8s_sweep_g3d_switch_pll(native, native);
+	if (ret) {
+		pr_warn_ratelimited("r8s Sweep: G3D native PLL restore failed (%d)\n", ret);
+		return ret;
+	}
+	WRITE_ONCE(r8s_g3d_override_active, false);
+	return 0;
 }
 
 static int r8s_sweep_g3d_enter(struct vclk *vclk)
 {
-	const unsigned long sweep_hz = R8S_SWEEP_G3D_KHZ * 1000UL;
-	unsigned long native_hz, previous;
+	struct cmucal_pll_table *native = &r8s_g3d_native_pll;
+	unsigned int id = GET_IDX(ACPM_DVFS_G3D);
+	unsigned long previous;
 	int ret;
 
 	if (!vclk || !vclk->lut || vclk->lut[0].rate != R8S_SWEEP_G3D_BASE_KHZ ||
 	    vclk->max_freq != R8S_SWEEP_G3D_BASE_KHZ)
 		return -EINVAL;
+	if (READ_ONCE(r8s_g3d_override_active)) {
+		ret = r8s_sweep_g3d_leave();
+		if (ret)
+			return ret;
+	}
 	previous = vclk_recalc_rate(ACPM_DVFS_G3D);
 	if (!previous || previous > R8S_SWEEP_G3D_BASE_KHZ)
 		return -EIO;
-	ret = exynos_acpm_set_rate(GET_IDX(ACPM_DVFS_G3D), R8S_SWEEP_G3D_BASE_KHZ);
+	ret = exynos_acpm_set_rate(id, R8S_SWEEP_G3D_BASE_KHZ);
 	if (ret)
 		return ret;
 
-	native_hz = ra_recalc_rate(PLL_G3D);
-	if (native_hz != R8S_SWEEP_G3D_BASE_KHZ * 1000UL) {
-		ret = -EIO;
+	native->rate = R8S_SWEEP_G3D_BASE_KHZ * 1000UL;
+	ret = ra_get_integer_pll(PLL_G3D, native);
+	if (ret || ra_recalc_rate(CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK) != native->rate) {
+		ret = ret ? ret : -EIO;
 		goto restore_acpm;
 	}
-	WRITE_ONCE(r8s_g3d_native_pll_hz, native_hz);
-	ret = r8s_sweep_g3d_switch_pll(sweep_hz, native_hz);
-	if (ret)
-		goto restore_acpm;
-	if (ra_recalc_rate(CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK) != sweep_hz) {
-		ret = r8s_sweep_g3d_switch_pll(native_hz, sweep_hz);
-		if (ret)
+
+	WRITE_ONCE(r8s_g3d_override_active, true);
+	ret = r8s_sweep_g3d_switch_pll(&r8s_g3d_sweep_pll, native);
+	if (ret) {
+		pr_warn_ratelimited("r8s Sweep: G3D overclock PLL switch failed (%d)\n", ret);
+		if (r8s_sweep_g3d_leave())
 			return ret;
-		ret = -EIO;
 		goto restore_acpm;
 	}
 	vclk->vrate = R8S_SWEEP_G3D_KHZ;
 	return 0;
 
 restore_acpm:
-	if (ra_recalc_rate(PLL_G3D) <= R8S_SWEEP_G3D_BASE_KHZ * 1000UL &&
-	    !ra_get_value(MUX_CLK_G3D_BUSD)) {
-		WRITE_ONCE(r8s_g3d_native_pll_hz, 0);
-		if (!exynos_acpm_set_rate(GET_IDX(ACPM_DVFS_G3D), previous))
-			vclk->vrate = previous;
-	}
+	if (!exynos_acpm_set_rate(id, previous))
+		vclk->vrate = previous;
 	return ret;
-}
-
-static int r8s_sweep_g3d_leave(void)
-{
-	unsigned long native_hz = READ_ONCE(r8s_g3d_native_pll_hz);
-	const unsigned long sweep_hz = R8S_SWEEP_G3D_KHZ * 1000UL;
-	int ret;
-
-	if (!native_hz)
-		return 0;
-	if (ra_recalc_rate(PLL_G3D) == sweep_hz) {
-		ret = r8s_sweep_g3d_switch_pll(native_hz, sweep_hz);
-		if (ret)
-			return ret;
-	}
-	WRITE_ONCE(r8s_g3d_native_pll_hz, 0);
-	return 0;
 }
 
 static int r8s_sweep_prime_set_rate(struct vclk *vclk)
@@ -236,7 +254,7 @@ unsigned long cal_dfs_get_rate(unsigned int id)
 	unsigned long ret;
 
 #ifdef CONFIG_MODEL_R8S
-	if (id == ACPM_DVFS_G3D && READ_ONCE(r8s_g3d_native_pll_hz) &&
+	if (id == ACPM_DVFS_G3D && READ_ONCE(r8s_g3d_override_active) &&
 	    ra_recalc_rate(CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK) == R8S_SWEEP_G3D_KHZ * 1000UL)
 		return R8S_SWEEP_G3D_KHZ;
 #endif

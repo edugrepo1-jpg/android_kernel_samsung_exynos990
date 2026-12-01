@@ -340,6 +340,52 @@ static int ra_set_pll(struct cmucal_clk *clk, unsigned int rate,
 	return ret;
 }
 
+#ifdef CONFIG_MODEL_R8S
+int ra_get_integer_pll(unsigned int id, struct cmucal_pll_table *config)
+{
+	struct cmucal_clk *clk = cmucal_get_node(id);
+	struct cmucal_pll *pll;
+	u32 reg;
+
+	if (!clk || !IS_PLL(id) || !clk->pll_con0)
+		return -EINVAL;
+	pll = to_pll_clk(clk);
+	if (!is_normal_pll(pll))
+		return -EINVAL;
+
+	reg = readl(clk->pll_con0);
+	if (!(reg & BIT(clk->e_shift)) || !(reg & BIT(clk->s_shift)))
+		return -EIO;
+
+	config->mdiv = (reg >> pll->m_shift) & width_to_mask(pll->m_width);
+	config->pdiv = (reg >> pll->p_shift) & width_to_mask(pll->p_width);
+	config->sdiv = (reg >> pll->s_shift) & width_to_mask(pll->s_width);
+	config->kdiv = 0;
+	return config->pdiv && config->mdiv ? 0 : -EIO;
+}
+
+int ra_set_integer_pll(unsigned int id, struct cmucal_pll_table *config)
+{
+	struct cmucal_clk *clk = cmucal_get_node(id);
+	struct cmucal_pll *pll;
+	int ret;
+
+	if (!clk || !IS_PLL(id) || !clk->pll_con0)
+		return -EINVAL;
+	pll = to_pll_clk(clk);
+	if (!is_normal_pll(pll) || !config->mdiv || !config->pdiv || config->kdiv ||
+	    config->mdiv > width_to_mask(pll->m_width) ||
+	    config->pdiv > width_to_mask(pll->p_width) ||
+	    config->sdiv > width_to_mask(pll->s_width))
+		return -EINVAL;
+
+	ret = ra_enable_pll(clk, 0);
+	if (ret)
+		return ret;
+	return ra_pll_set_pmsk(clk, config);
+}
+#endif
+
 static unsigned long ra_get_pll(struct cmucal_clk *clk)
 {
 	struct cmucal_pll *pll;

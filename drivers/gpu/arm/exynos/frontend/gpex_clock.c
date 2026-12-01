@@ -24,6 +24,7 @@
 #include <gpex_clock.h>
 #include <gpex_qos.h>
 #include <gpex_pm.h>
+#include <gpex_thermal.h>
 #include <gpex_dvfs.h>
 #include <gpex_ifpo.h>
 #include <gpex_utils.h>
@@ -141,6 +142,9 @@ static int set_clock_using_calapi(int clk)
 			__func__);
 		goto err;
 	}
+
+	if (IS_ENABLED(CONFIG_MODEL_R8S))
+		clk_info.cur_clock = gpexbe_clock_get_rate();
 
 	if (clk == clk_info.cur_clock) {
 		ret = 0;
@@ -315,22 +319,28 @@ int gpex_clock_init_time_in_state(void)
 static int gpu_check_target_clock(int clock)
 {
 	int target_clock = clock;
+	int max_lock;
 
 	if (gpex_clock_get_table_idx(target_clock) < 0)
 		return -EINVAL;
 
-	if (!gpex_dvfs_get_status())
+	if (!IS_ENABLED(CONFIG_MODEL_R8S) && !gpex_dvfs_get_status())
 		return target_clock;
 
 	GPU_LOG(MALI_EXYNOS_DEBUG, "clock: %d, min: %d, max: %d\n", clock, clk_info.min_lock,
 		clk_info.max_lock);
 
-	if ((clk_info.min_lock > 0) && (gpex_pm_get_power_status()) &&
+	if (gpex_dvfs_get_status() && (clk_info.min_lock > 0) &&
+	    gpex_pm_get_power_status() &&
 	    ((target_clock < clk_info.min_lock) || (clk_info.cur_clock < clk_info.min_lock)))
 		target_clock = clk_info.min_lock;
 
-	if ((clk_info.max_lock > 0) && (target_clock > clk_info.max_lock))
-		target_clock = clk_info.max_lock;
+	max_lock = READ_ONCE(clk_info.max_lock);
+	if (max_lock > 0 && target_clock > max_lock)
+		target_clock = max_lock;
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && target_clock == R8S_SWEEP_G3D_KHZ &&
+	    !gpex_thermal_is_enabled())
+		return 800000;
 
 	/* TODO: I don't think this required as it is set in gpex_dvfs_set_clock_callback */
 	//gpex_dvfs_set_step(gpex_clock_get_table_idx(target_clock));
@@ -438,11 +448,48 @@ int gpex_clock_set(int clk)
 	return ret;
 }
 
+#ifdef CONFIG_MODEL_R8S
+int gpex_clock_prepare_ifpo_off(void)
+{
+	int target = 800000;
+	int max_lock = READ_ONCE(clk_info.max_lock);
+	int ret;
+
+	gpex_pm_lock();
+	if (!gpex_pm_get_status(false)) {
+		gpex_pm_unlock();
+		return 0;
+	}
+	if (gpexbe_clock_get_rate() != R8S_SWEEP_G3D_KHZ &&
+	    clk_info.cur_clock != R8S_SWEEP_G3D_KHZ) {
+		gpex_pm_unlock();
+		return 0;
+	}
+	gpex_pm_unlock();
+
+	if (max_lock > 0)
+		target = min(target, max_lock);
+	gpex_clock_update_time_in_state(clk_info.cur_clock);
+	ret = set_clock_using_calapi(target);
+	if (ret)
+		pr_warn_ratelimited("r8s Sweep: G3D clock restore before power-off failed (%d)\n",
+				    ret);
+	return ret;
+}
+#endif
+
 int gpex_clock_prepare_runtime_off(void)
 {
+	int ret = 0;
+
+	if (IS_ENABLED(CONFIG_MODEL_R8S)) {
+		mutex_lock(&clk_info.clock_lock);
+		ret = gpex_clock_prepare_ifpo_off();
+		mutex_unlock(&clk_info.clock_lock);
+	}
 	gpex_clock_update_time_in_state(clk_info.cur_clock);
 
-	return 0;
+	return ret;
 }
 
 int gpex_clock_lock_clock(gpex_clock_lock_cmd_t lock_command, gpex_clock_lock_type_t lock_type,

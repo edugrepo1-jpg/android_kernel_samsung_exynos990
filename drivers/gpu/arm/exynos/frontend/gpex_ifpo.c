@@ -42,7 +42,9 @@ int gpex_ifpo_power_down()
 	gpex_clock_mutex_lock();
 
 	/* inter frame power off */
-	ret = gpexbe_pm_pd_control_down();
+	ret = gpex_clock_prepare_ifpo_off();
+	if (!ret)
+		ret = gpexbe_pm_pd_control_down();
 
 	if (!ret)
 		ifpo.status = IFPO_POWER_DOWN;
