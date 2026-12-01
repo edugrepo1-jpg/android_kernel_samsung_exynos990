@@ -149,7 +149,7 @@ static int wait_ready(struct kbase_device *kbdev,
 		cpu_relax();
 	} while (ktime_before(ktime_get(), deadline));
 
-	gpex_clock_note_gpu_timeout();
+	gpex_clock_note_gpu_fault();
 	dev_err_ratelimited(kbdev->dev, "AS_ACTIVE timed out for AS %u\n", as_nr);
 	return -ETIMEDOUT;
 #else

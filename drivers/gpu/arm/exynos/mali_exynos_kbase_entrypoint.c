@@ -363,10 +363,17 @@ static void gpu_device_runtime_disable(struct kbase_device *kbdev)
 	gpex_pm_runtime_term(kbdev->dev);
 }
 
+#if defined(CONFIG_MALI_DDK_VALHALL_R38P1)
+static int pm_callback_runtime_off(struct kbase_device *kbdev)
+{
+	return gpex_pm_runtime_off_prepare(kbdev->dev);
+}
+#else
 static void pm_callback_runtime_off(struct kbase_device *kbdev)
 {
 	gpex_pm_runtime_off_prepare(kbdev->dev);
 }
+#endif
 
 static int pm_callback_runtime_on(struct kbase_device *kbdev)
 {

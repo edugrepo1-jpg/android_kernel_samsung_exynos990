@@ -431,6 +431,19 @@ void kbase_job_done(struct kbase_device *kbdev, u32 done)
 				completion_code = kbase_reg_read(kbdev,
 					JOB_SLOT_REG(i, JS_STATUS));
 
+#ifdef CONFIG_MODEL_R8S
+				if ((completion_code == BASE_JD_EVENT_JOB_READ_FAULT ||
+				     completion_code == BASE_JD_EVENT_JOB_BUS_FAULT) &&
+				    gpex_clock_note_gpu_fault()) {
+					kbase_reg_write(kbdev,
+						JOB_CONTROL_REG(JOB_IRQ_CLEAR), done);
+					if (!kbase_reset_gpu_silent(kbdev))
+						dev_err(kbdev->dev, "Sweep GPU read/bus fault 0x%x: immediate reset queued\n",
+							completion_code);
+					return;
+				}
+#endif
+
 				if (completion_code == BASE_JD_EVENT_STOPPED) {
 					u64 job_head;
 

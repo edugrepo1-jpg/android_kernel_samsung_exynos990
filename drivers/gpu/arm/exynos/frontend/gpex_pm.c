@@ -20,6 +20,7 @@
 
 #include <linux/suspend.h>
 #include <linux/pm_runtime.h>
+#include <soc/samsung/exynos9830-r8s-sweep.h>
 
 #if IS_ENABLED(CONFIG_EXYNOS_PMU)
 #include <soc/samsung/exynos-pmu.h>
@@ -321,6 +322,7 @@ int gpex_pm_runtime_on_prepare(struct device *dev)
 	GPU_LOG_DETAILED(MALI_EXYNOS_DEBUG, LSI_GPU_ON, 0u, 0u, "runtime on callback\n");
 
 	pm.power_status = true;
+	gpex_clock_runtime_resume();
 
 	gpexbe_smc_notify_power_on();
 
@@ -353,23 +355,35 @@ int pm_callback_runtime_on(struct kbase_device *kbdev)
 }
 #endif
 
-void gpex_pm_runtime_off_prepare(struct device *dev)
+int gpex_pm_runtime_off_prepare(struct device *dev)
 {
-	CSTD_UNUSED(dev);
 	GPU_LOG_DETAILED(MALI_EXYNOS_DEBUG, LSI_GPU_OFF, 0u, 0u, "runtime off callback\n");
 
-	gpexbe_smc_notify_power_off();
+	if (!IS_ENABLED(CONFIG_MODEL_R8S))
+		gpexbe_smc_notify_power_off();
 
 	/* power up from ifpo down state before going to full rtpm power off */
 	gpex_ifpo_power_up();
 	gpex_tsg_reset_count(0);
 	gpex_dvfs_stop();
 
+#if defined(CONFIG_MODEL_R8S) && defined(CONFIG_MALI_EXYNOS_CLOCK)
+	/* The domain must stay active if the native clock could not be restored. */
+	if (gpex_clock_set_suspend_rate(R8S_SWEEP_G3D_SUSPEND_KHZ)) {
+		dev_warn_ratelimited(dev, "G3D runtime suspend deferred: native clock unavailable\n");
+		gpex_dvfs_start();
+		return -EBUSY;
+	}
+#else
 	gpex_clock_prepare_runtime_off();
 	gpexwa_wakeup_clock_set();
+#endif
+	if (IS_ENABLED(CONFIG_MODEL_R8S))
+		gpexbe_smc_notify_power_off();
 	gpex_qos_set_from_clock(0);
 
 	pm.power_status = false;
+	return 0;
 }
 
 int gpex_pm_init(void)

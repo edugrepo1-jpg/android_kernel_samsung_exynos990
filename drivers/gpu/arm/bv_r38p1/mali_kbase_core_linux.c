@@ -5557,6 +5557,16 @@ static int kbase_device_runtime_suspend(struct device *dev)
 	dev_dbg(dev, "Callback %s\n", __func__);
 	KBASE_KTRACE_ADD(kbdev, PM_RUNTIME_SUSPEND_CALLBACK, NULL, 0);
 
+#if defined(CONFIG_MODEL_R8S) && !MALI_USE_CSF
+	if (kbase_reset_gpu_is_active(kbdev))
+		return -EBUSY;
+	if (kbdev->pm.backend.callback_power_runtime_off) {
+		ret = kbdev->pm.backend.callback_power_runtime_off(kbdev);
+		if (ret)
+			return ret;
+	}
+#endif
+
 #if MALI_USE_CSF
 	ret = kbase_pm_handle_runtime_suspend(kbdev);
 	if (ret)
@@ -5572,10 +5582,12 @@ static int kbase_device_runtime_suspend(struct device *dev)
 		kbase_devfreq_enqueue_work(kbdev, DEVFREQ_WORK_SUSPEND);
 #endif
 
+#if !defined(CONFIG_MODEL_R8S) || MALI_USE_CSF
 	if (kbdev->pm.backend.callback_power_runtime_off) {
-		kbdev->pm.backend.callback_power_runtime_off(kbdev);
+		ret = kbdev->pm.backend.callback_power_runtime_off(kbdev);
 		dev_dbg(dev, "runtime suspend\n");
 	}
+#endif
 	return ret;
 }
 #endif /* KBASE_PM_RUNTIME */

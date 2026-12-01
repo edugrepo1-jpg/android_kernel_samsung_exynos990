@@ -91,11 +91,11 @@ void gpex_pm_runtime_term(struct device *dev)
 	return;
 }
 
-void gpex_pm_runtime_off_prepare(struct device *dev)
+int gpex_pm_runtime_off_prepare(struct device *dev)
 {
 	gpex_dvfs_stop();
 
-	return;
+	return 0;
 }
 
 int gpex_pm_runtime_on_prepare(struct device *dev)

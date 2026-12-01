@@ -251,13 +251,14 @@ static int pm_callback_runtime_on(struct kbase_device *kbdev)
 	return 0;
 }
 
-static void pm_callback_runtime_off(struct kbase_device *kbdev)
+static int pm_callback_runtime_off(struct kbase_device *kbdev)
 {
 	dev_dbg(kbdev->dev, "%s\n", __func__);
 
 #if !MALI_USE_CSF
 	disable_gpu_power_control(kbdev);
 #endif
+	return 0;
 }
 
 static void pm_callback_resume(struct kbase_device *kbdev)

@@ -74,14 +74,17 @@ int gpex_clock_prepare_runtime_off(void);
 #if defined(CONFIG_MODEL_R8S) && defined(CONFIG_MALI_EXYNOS_CLOCK)
 /* Called with the GPU clock mutex held. */
 int gpex_clock_prepare_ifpo_off(void);
-/* The timeout can be reported with GPU interrupts disabled. */
-void gpex_clock_note_gpu_timeout(void);
+/* May run in the GPU IRQ handler. Returns true if the Sweep PLL was active. */
+bool gpex_clock_note_gpu_fault(void);
 /* Called from the reset worker with the GPU powered and no GPU locks held. */
 void gpex_clock_restore_safe_rate(void);
+int gpex_clock_set_suspend_rate(int clock);
+void gpex_clock_runtime_resume(void);
 #else
 static inline int gpex_clock_prepare_ifpo_off(void) { return 0; }
-static inline void gpex_clock_note_gpu_timeout(void) { }
+static inline bool gpex_clock_note_gpu_fault(void) { return false; }
 static inline void gpex_clock_restore_safe_rate(void) { }
+static inline void gpex_clock_runtime_resume(void) { }
 #endif
 
 /*************************************

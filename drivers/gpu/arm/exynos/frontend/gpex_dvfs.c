@@ -147,29 +147,34 @@ static void dvfs_callback(struct work_struct *data)
 
 static void gpu_dvfs_timer_control(bool timer_state)
 {
+	static DEFINE_MUTEX(timer_lock);
 	unsigned long flags;
+	bool was_active;
 
-	if (!dvfs.status) {
+	mutex_lock(&timer_lock);
+	if (!dvfs.dvfs_wq || (timer_state && !READ_ONCE(dvfs.status))) {
 		GPU_LOG(MALI_EXYNOS_ERROR, "%s: DVFS is disabled\n", __func__);
-		return;
+		goto out;
 	}
-	if (dvfs.timer_active && !timer_state) {
-		cancel_delayed_work(&dvfs.dvfs_work);
-		flush_workqueue(dvfs.dvfs_wq);
-	} else if (!dvfs.timer_active && timer_state) {
-		gpex_qos_set_from_clock(gpex_clock_get_cur_clock());
-
-		queue_delayed_work_on(0, dvfs.dvfs_wq, &dvfs.dvfs_work,
-				      msecs_to_jiffies(dvfs.polling_speed));
-		spin_lock_irqsave(&dvfs.spinlock, flags);
+	spin_lock_irqsave(&dvfs.spinlock, flags);
+	was_active = dvfs.timer_active;
+	dvfs.timer_active = timer_state;
+	if (!was_active && timer_state) {
 		dvfs.down_requirement = dvfs.table[dvfs.step].down_staycount;
 		dvfs.interactive.delay_count = 0;
-		spin_unlock_irqrestore(&dvfs.spinlock, flags);
 	}
-
-	spin_lock_irqsave(&dvfs.spinlock, flags);
-	dvfs.timer_active = timer_state;
 	spin_unlock_irqrestore(&dvfs.spinlock, flags);
+
+	if (was_active && !timer_state) {
+		/* Publish the stop before waiting for the callback to finish. */
+		cancel_delayed_work_sync(&dvfs.dvfs_work);
+	} else if (!was_active && timer_state) {
+		gpex_qos_set_from_clock(gpex_clock_get_cur_clock());
+		queue_delayed_work_on(0, dvfs.dvfs_wq, &dvfs.dvfs_work,
+				      msecs_to_jiffies(dvfs.polling_speed));
+	}
+out:
+	mutex_unlock(&timer_lock);
 }
 
 void gpex_dvfs_start(void)
@@ -237,8 +242,6 @@ static int gpu_dvfs_handler_init(void)
 
 	gpex_clock_set(dvfs.table[dvfs.step].clock);
 
-	dvfs.timer_active = true;
-
 	GPU_LOG(MALI_EXYNOS_INFO, "dvfs handler initialized\n");
 	return 0;
 }
@@ -248,8 +251,6 @@ static int gpu_dvfs_handler_deinit(void)
 	if (dvfs.status)
 		dvfs.status = false;
 
-	dvfs.timer_active = false;
-
 	GPU_LOG(MALI_EXYNOS_INFO, "dvfs handler de-initialized\n");
 	return 0;
 }
@@ -258,7 +259,10 @@ static int gpu_pm_metrics_init(void)
 {
 	INIT_DELAYED_WORK(&dvfs.dvfs_work, dvfs_callback);
 	dvfs.dvfs_wq = create_workqueue("g3d_dvfs");
+	if (!dvfs.dvfs_wq)
+		return -ENOMEM;
 
+	dvfs.timer_active = true;
 	queue_delayed_work_on(0, dvfs.dvfs_wq, &dvfs.dvfs_work,
 			      msecs_to_jiffies(dvfs.polling_speed));
 
@@ -267,13 +271,15 @@ static int gpu_pm_metrics_init(void)
 
 static void gpu_pm_metrics_term(void)
 {
-	cancel_delayed_work(&dvfs.dvfs_work);
-	flush_workqueue(dvfs.dvfs_wq);
+	gpex_dvfs_stop();
 	destroy_workqueue(dvfs.dvfs_wq);
+	dvfs.dvfs_wq = NULL;
 }
 
 int gpex_dvfs_init(struct device **dev)
 {
+	int ret;
+
 	spin_lock_init(&dvfs.spinlock);
 	mutex_init(&dvfs.handler_lock);
 
@@ -284,7 +290,11 @@ int gpex_dvfs_init(struct device **dev)
 	gpu_dvfs_handler_init();
 
 	/* dvfs wq start */
-	gpu_pm_metrics_init();
+	ret = gpu_pm_metrics_init();
+	if (ret) {
+		gpu_dvfs_handler_deinit();
+		return ret;
+	}
 
 	gpex_dvfs_sysfs_init(&dvfs);
 

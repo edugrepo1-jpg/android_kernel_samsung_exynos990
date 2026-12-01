@@ -28,6 +28,7 @@ header = '''
 #define WRITE_ONCE(value, new_value) ((value) = (new_value))
 #define pr_warn_ratelimited(...) ((void)0)
 #define pr_warn_once(...) ((void)0)
+#define min(a, b) ((a) < (b) ? (a) : (b))
 
 typedef uint32_t u32;
 struct dvfs_rate_volt { unsigned long rate; unsigned int volt; };
@@ -40,11 +41,12 @@ static struct {
     unsigned int g3d_cmu_cal_id;
     int gpu_max_clock;
 } dt_info = {{4}, {2}, 10, 800000};
-static struct { int max_lock, min_lock, cur_clock; } clk_info;
-static bool sweep_gpu_timeout;
+static struct { int max_lock, min_lock, cur_clock, clock_lock; } clk_info;
+static bool sweep_gpu_fault, runtime_suspending, sweep_pll_active;
+static bool cal_r8s_sweep_g3d_active(void) { return sweep_pll_active; }
 static unsigned int cal_max = 897000, cal_volt = 737500, cal_levels = 4;
-static bool dvfs = true, tmu = true;
-static bool gpex_dvfs_get_status(void) { return dvfs; }
+static bool dvfs_enabled = true, tmu = true;
+static bool gpex_dvfs_get_status(void) { return dvfs_enabled; }
 static bool gpex_thermal_is_enabled(void) { return tmu; }
 static bool gpex_pm_get_power_status(void) { return true; }
 static unsigned int cal_dfs_get_max_freq(unsigned int id)
@@ -95,7 +97,7 @@ int main(void)
     clk_info.min_lock = 1196000;
     clk_info.max_lock = 702000;
     assert(gpu_check_target_clock(1196000) == 702000);
-    dvfs = false;
+    dvfs_enabled = false;
     assert(gpu_check_target_clock(1196000) == 702000);
     clk_info.max_lock = 0;
     tmu = false;
@@ -105,7 +107,8 @@ int main(void)
     assert(r8s_pms_khz((184U << 16) | (4U << 8)) == 1196000U);
     assert(r8s_pms_khz(0) == 0);
     verify_gpu_timeout();
-    puts("PASS: r8s Sweep defaults, TMU priority, PLL switch and timeout recovery");
+    verify_runtime_off();
+    puts("PASS: r8s Sweep defaults, TMU priority, PLL, fault recovery and runtime PM");
 }
 '''
 
@@ -134,6 +137,28 @@ static int gpex_clock_set(int target)
 {
     clock_requests++;
     clk_info.cur_clock = gpu_check_target_clock(target);
+    sweep_pll_active = clk_info.cur_clock == 1196000;
+    return 0;
+}
+static bool clock_write_fails, clock_readback_wrong;
+static bool pm_powered = true;
+static void mutex_lock(int *count) { assert((*count)++ == 0); }
+static void mutex_unlock(int *count) { assert((*count)-- == 1); }
+static void gpex_clock_update_time_in_state(int clock) { assert(clock > 0); }
+static int cal_r8s_g3d_rate_khz(void)
+{
+    assert(pm_powered);
+    return clock_readback_wrong ? 800000 : clk_info.cur_clock;
+}
+static void gpex_pm_lock(void) {}
+static void gpex_pm_unlock(void) {}
+static bool gpex_pm_get_status(bool lock) { assert(!lock); return pm_powered; }
+static int gpex_dvfs_set_clock_callback(void) { return 0; }
+static int set_clock_using_calapi(int clock)
+{
+    if (clock_write_fails) return -EIO;
+    clk_info.cur_clock = clock;
+    sweep_pll_active = false;
     return 0;
 }
 '''
@@ -144,12 +169,12 @@ static void verify_gpu_timeout(void)
     struct kbase_device kbdev = {0};
 
     tmu = true;
-    dvfs = true;
+    dvfs_enabled = true;
     clk_info.max_lock = 0;
     clk_info.cur_clock = 800000;
     active_reads = 1000;
     assert(wait_ready(&kbdev, 2) == -ETIMEDOUT);
-    assert(reads == 10 && !sweep_gpu_timeout);
+    assert(reads == 10 && !sweep_gpu_fault);
     gpex_clock_restore_safe_rate();
     assert(clock_requests == 0);
 
@@ -157,17 +182,102 @@ static void verify_gpu_timeout(void)
     clk_info.cur_clock = 1196000;
     active_reads = 2;
     assert(!wait_ready(&kbdev, 2) && reads == 3);
-    assert(!sweep_gpu_timeout && gpu_check_target_clock(1196000) == 1196000);
+    assert(!sweep_gpu_fault && gpu_check_target_clock(1196000) == 1196000);
 
     active_reads = 1000;
     assert(wait_ready(&kbdev, 2) == -ETIMEDOUT);
-    assert(sweep_gpu_timeout && gpu_check_target_clock(1196000) == 800000);
+    assert(sweep_gpu_fault && gpu_check_target_clock(1196000) == 800000);
     clk_info.max_lock = 702000;
     gpex_clock_restore_safe_rate();
     gpex_clock_restore_safe_rate();
     assert(clock_requests == 1 && clk_info.cur_clock == 702000);
     clk_info.max_lock = 0;
     assert(gpu_check_target_clock(1196000) == 800000);
+
+    sweep_gpu_fault = false;
+    sweep_pll_active = true;
+    clk_info.cur_clock = 800000;
+    assert(gpex_clock_note_gpu_fault());
+    gpex_clock_restore_safe_rate();
+    assert(sweep_gpu_fault && !sweep_pll_active && clock_requests == 2);
+
+    assert(!gpex_clock_note_gpu_fault());
+    sweep_pll_active = true;
+    clock_write_fails = true;
+    assert(gpex_clock_set_suspend_rate(377000) == -EIO);
+    assert(!runtime_suspending && sweep_pll_active);
+    clock_write_fails = false;
+    clock_readback_wrong = true;
+    assert(gpex_clock_set_suspend_rate(377000) == -EIO && !runtime_suspending);
+    clock_readback_wrong = false;
+    pm_powered = false;
+    assert(gpex_clock_set_suspend_rate(377000) == -EIO && !runtime_suspending);
+    pm_powered = true;
+    clk_info.max_lock = 260000;
+    assert(!gpex_clock_set_suspend_rate(377000));
+    assert(runtime_suspending && !sweep_pll_active && clk_info.cur_clock == 260000);
+    gpex_clock_runtime_resume();
+    assert(!runtime_suspending && !clk_info.clock_lock);
+}
+'''
+
+pm_fixture = '''
+#define DEFINE_MUTEX(name) int name
+#define spin_lock_irqsave(lock, flags) do { (void)(lock); (flags) = 0; } while (0)
+#define spin_unlock_irqrestore(lock, flags) do { (void)(lock); (void)(flags); } while (0)
+#define msecs_to_jiffies(value) (value)
+#define GPU_LOG_DETAILED(...) ((void)0)
+#define dev_warn_ratelimited(dev, ...) ((void)(dev))
+static struct {
+    bool status, timer_active;
+    int dvfs_wq, dvfs_work, spinlock, down_requirement, step, polling_speed;
+    struct { int down_staycount; } table[1];
+    struct { int delay_count; } interactive;
+} dvfs = {.status = true, .dvfs_wq = 1, .polling_speed = 20};
+static struct { bool power_status; } pm = {true};
+struct device { int unused; };
+static int starts, stops, secure_off;
+static void gpex_ifpo_power_up(void) {}
+static void gpex_tsg_reset_count(int count) { assert(!count); }
+static int gpex_clock_get_cur_clock(void) { return clk_info.cur_clock; }
+static void gpex_qos_set_from_clock(int clock) { assert(clock >= 0); }
+static void gpexbe_smc_notify_power_off(void)
+{
+    assert(pm.power_status && runtime_suspending && !sweep_pll_active);
+    secure_off++;
+}
+static void queue_delayed_work_on(int cpu, int queue, int *work, int delay)
+{
+    assert(cpu == 0 && queue == 1 && work == &dvfs.dvfs_work && delay == 20);
+    assert(dvfs.timer_active);
+    starts++;
+}
+static void cancel_delayed_work_sync(int *work)
+{
+    assert(work == &dvfs.dvfs_work && !dvfs.timer_active);
+    stops++;
+}
+'''
+
+pm_cases = '''
+static void verify_runtime_off(void)
+{
+    struct device dev = {0};
+
+    clk_info.max_lock = 0;
+    sweep_pll_active = true;
+    gpex_dvfs_start();
+    gpex_dvfs_start();
+    assert(starts == 1);
+    clock_write_fails = true;
+    assert(gpex_pm_runtime_off_prepare(&dev) == -EBUSY);
+    assert(stops == 1 && starts == 2 && dvfs.timer_active);
+    assert(pm.power_status && !runtime_suspending && !secure_off);
+
+    clock_write_fails = false;
+    assert(!gpex_pm_runtime_off_prepare(&dev));
+    assert(stops == 2 && !dvfs.timer_active && secure_off == 1);
+    assert(!pm.power_status && runtime_suspending && clk_info.cur_clock == 377000);
 }
 '''
 
@@ -178,8 +288,6 @@ struct cmucal_pll_table { unsigned long rate; unsigned short pdiv, mdiv, sdiv; }
 static struct cmucal_pll_table hardware = {897000000, 13, 897, 1};
 static bool pll_write_fails, mux_readback_fails;
 static int mux, writes;
-
-#define min(a, b) ((a) < (b) ? (a) : (b))
 
 static unsigned long ra_recalc_rate(unsigned int id)
 {
@@ -239,11 +347,19 @@ with TemporaryDirectory(prefix='r8s-sweep-') as directory:
         function(GPU / 'frontend/gpex_clock.c', 'int gpex_clock_get_max_lock(void)'),
         function(GPU / 'frontend/gpex_clock.c', 'static int gpu_check_target_clock(int clock)'),
         mmu_fixture,
-        function(GPU / 'frontend/gpex_clock.c', 'void gpex_clock_note_gpu_timeout(void)'),
+        function(GPU / 'frontend/gpex_clock.c', 'bool gpex_clock_note_gpu_fault(void)'),
         function(GPU / 'frontend/gpex_clock.c', 'void gpex_clock_restore_safe_rate(void)'),
+        function(GPU / 'frontend/gpex_clock.c', 'int gpex_clock_set_suspend_rate(int clock)'),
+        function(GPU / 'frontend/gpex_clock.c', 'void gpex_clock_runtime_resume(void)'),
         function('drivers/gpu/arm/bv_r38p1/mmu/mali_kbase_mmu_hw_direct.c',
                  'static int wait_ready(struct kbase_device *kbdev,\n\t\tunsigned int as_nr)'),
         mmu_cases,
+        pm_fixture, '#define CONFIG_MALI_EXYNOS_CLOCK 1',
+        function(GPU / 'frontend/gpex_dvfs.c', 'static void gpu_dvfs_timer_control(bool timer_state)'),
+        function(GPU / 'frontend/gpex_dvfs.c', 'void gpex_dvfs_start(void)'),
+        function(GPU / 'frontend/gpex_dvfs.c', 'void gpex_dvfs_stop(void)'),
+        function(GPU / 'frontend/gpex_pm.c', 'int gpex_pm_runtime_off_prepare(struct device *dev)'),
+        pm_cases,
         function('drivers/soc/samsung/cal-if/fvmap.c', 'static unsigned long r8s_pms_khz(u32 pms)'),
         pll_fixture,
         function('drivers/soc/samsung/cal-if/cal-if.c',

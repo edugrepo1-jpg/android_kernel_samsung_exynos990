@@ -141,7 +141,7 @@ void gpex_pm_runtime_term(struct device *dev);
  * stops mali dvfs and resets QOS requests to prepare for Mali runtime power off
  * called by mali_kbase through power_runtime_off_callback
  */
-void gpex_pm_runtime_off_prepare(struct device *dev);
+int gpex_pm_runtime_off_prepare(struct device *dev);
 
 /**
  * gpex_pm_runtime_on_prepare() - prepare for Mali runtime pm power on

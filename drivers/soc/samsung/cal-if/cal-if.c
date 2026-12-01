@@ -37,6 +37,16 @@ static struct cmucal_pll_table r8s_g3d_sweep_pll =
 	PLL_RATE_MPS(1196000000, 184, 4, 0);
 static bool r8s_g3d_override_active;
 
+bool cal_r8s_sweep_g3d_active(void)
+{
+	return READ_ONCE(r8s_g3d_override_active);
+}
+
+int cal_r8s_g3d_rate_khz(void)
+{
+	return ra_recalc_rate(CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK) / 1000UL;
+}
+
 static int r8s_sweep_g3d_write_pll(struct cmucal_pll_table *pll)
 {
 	int ret;

@@ -38,7 +38,8 @@
 #define CPU_MAX INT_MAX
 
 static struct _clock_info clk_info;
-static bool sweep_gpu_timeout;
+static bool sweep_gpu_fault;
+static bool runtime_suspending;
 
 int gpex_clock_get_boot_clock(void)
 {
@@ -64,7 +65,7 @@ int gpex_clock_get_max_lock(void)
 {
 	int max_lock = READ_ONCE(clk_info.max_lock);
 
-	if (IS_ENABLED(CONFIG_MODEL_R8S) && READ_ONCE(sweep_gpu_timeout)) {
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && READ_ONCE(sweep_gpu_fault)) {
 		if (max_lock <= 0 || max_lock > R8S_SWEEP_G3D_RECOVERY_KHZ)
 			return R8S_SWEEP_G3D_RECOVERY_KHZ;
 	}
@@ -140,6 +141,7 @@ static int gpex_clock_update_config_data_from_dt(void)
 static int set_clock_using_calapi(int clk)
 {
 	int ret = 0;
+	bool same_clock;
 
 	gpex_pm_lock();
 
@@ -153,7 +155,14 @@ static int set_clock_using_calapi(int clk)
 	if (IS_ENABLED(CONFIG_MODEL_R8S))
 		clk_info.cur_clock = gpexbe_clock_get_rate();
 
-	if (clk == clk_info.cur_clock) {
+	same_clock = clk == clk_info.cur_clock;
+#ifdef CONFIG_MODEL_R8S
+	if (clk != R8S_SWEEP_G3D_KHZ && cal_r8s_sweep_g3d_active())
+		same_clock = false;
+	if (same_clock && runtime_suspending)
+		same_clock = cal_r8s_g3d_rate_khz() == clk;
+#endif
+	if (same_clock) {
 		ret = 0;
 		GPU_LOG(MALI_EXYNOS_DEBUG, "%s: skipped to set clock for %dMhz!\n", __func__,
 			clk_info.cur_clock);
@@ -421,6 +430,11 @@ int gpex_clock_set(int clk)
 
 	mutex_lock(&clk_info.clock_lock);
 
+	if (IS_ENABLED(CONFIG_MODEL_R8S) && runtime_suspending) {
+		mutex_unlock(&clk_info.clock_lock);
+		return -EBUSY;
+	}
+
 	if (!gpex_pm_get_power_status()) {
 		mutex_unlock(&clk_info.clock_lock);
 		GPU_LOG(MALI_EXYNOS_INFO, "%s: can't control clock and voltage in power off %d\n",
@@ -456,27 +470,69 @@ int gpex_clock_set(int clk)
 }
 
 #ifdef CONFIG_MODEL_R8S
-void gpex_clock_note_gpu_timeout(void)
+bool gpex_clock_note_gpu_fault(void)
 {
-	if (READ_ONCE(clk_info.cur_clock) == R8S_SWEEP_G3D_KHZ)
-		WRITE_ONCE(sweep_gpu_timeout, true);
+	if (!cal_r8s_sweep_g3d_active() &&
+	    READ_ONCE(clk_info.cur_clock) != R8S_SWEEP_G3D_KHZ)
+		return false;
+
+	WRITE_ONCE(sweep_gpu_fault, true);
+	return true;
 }
 
 void gpex_clock_restore_safe_rate(void)
 {
 	int ret;
 
-	if (!READ_ONCE(sweep_gpu_timeout) ||
-	    READ_ONCE(clk_info.cur_clock) <= R8S_SWEEP_G3D_RECOVERY_KHZ)
+	if (!READ_ONCE(sweep_gpu_fault) ||
+	    (!cal_r8s_sweep_g3d_active() &&
+	     READ_ONCE(clk_info.cur_clock) <= R8S_SWEEP_G3D_RECOVERY_KHZ))
 		return;
 
 	ret = gpex_clock_set(R8S_SWEEP_G3D_RECOVERY_KHZ);
-	if (!ret && READ_ONCE(clk_info.cur_clock) > R8S_SWEEP_G3D_RECOVERY_KHZ)
+	if (!ret && (cal_r8s_sweep_g3d_active() ||
+	     READ_ONCE(clk_info.cur_clock) > R8S_SWEEP_G3D_RECOVERY_KHZ))
 		ret = -EAGAIN;
 	if (ret)
 		pr_warn_ratelimited("r8s Sweep: GPU clock recovery failed (%d)\n", ret);
 	else
-		pr_warn_once("r8s Sweep: GPU timed out; using native clocks until reboot\n");
+		pr_warn_once("r8s Sweep: GPU fault; using native clocks until reboot\n");
+}
+
+int gpex_clock_set_suspend_rate(int clock)
+{
+	int max_lock, ret;
+
+	mutex_lock(&clk_info.clock_lock);
+	max_lock = gpex_clock_get_max_lock();
+	if (max_lock > 0)
+		clock = min(clock, max_lock);
+	runtime_suspending = true;
+	gpex_clock_update_time_in_state(clk_info.cur_clock);
+	ret = set_clock_using_calapi(clock);
+	if (!ret) {
+		gpex_pm_lock();
+		if (!gpex_pm_get_status(false) || cal_r8s_sweep_g3d_active() ||
+		    cal_r8s_g3d_rate_khz() != clock)
+			ret = -EIO;
+		gpex_pm_unlock();
+	}
+	if (!ret)
+		ret = gpex_dvfs_set_clock_callback();
+	if (ret) {
+		gpex_clock_note_gpu_fault();
+		runtime_suspending = false;
+	}
+	mutex_unlock(&clk_info.clock_lock);
+
+	return ret;
+}
+
+void gpex_clock_runtime_resume(void)
+{
+	mutex_lock(&clk_info.clock_lock);
+	runtime_suspending = false;
+	mutex_unlock(&clk_info.clock_lock);
 }
 
 int gpex_clock_prepare_ifpo_off(void)

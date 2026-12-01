@@ -246,8 +246,9 @@ struct kbase_pm_callback_conf {
 	 *
 	 * For linux this callback will be called by the kernel runtime_suspend callback.
 	 * Note: for linux the kernel must have CONFIG_PM_RUNTIME enabled to use this feature.
+	 * Return 0 on success or a negative error to defer runtime suspend.
 	 */
-	void (*power_runtime_off_callback)(struct kbase_device *kbdev);
+	int (*power_runtime_off_callback)(struct kbase_device *kbdev);
 
 	/** Callback for runtime power-on power management callback
 	 *
